@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Outil Train</title>
+<link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
+<script type="module" src="app.js"></script>
+<header><h1>Outil Train</h1></header>
+<main>
+<form id="search">
+  <label>Départ<input id="from" placeholder="Narbonne" autocomplete="off" required></label>
+  <label>Arrivée<input id="to" placeholder="Die" autocomplete="off" required></label>
+  <label>Date<input id="day" type="date" required></label>
+  <label>À partir de<input id="time" type="time" value="06:00" required></label>
+  <label class="check"><input id="regional" type="checkbox" checked> Régional</label>
+  <button type="submit">Rechercher</button>
+</form>
+<div id="stations" hidden></div>
+<p id="status" role="status">Saisir deux noms de gare pour lancer la recherche.</p>
+<div class="journey" id="journey" hidden>
+  <section aria-label="Voyages proposés">
+    <label>Voyage<select id="trips"></select></label>
+    <ol id="legs"></ol>
+  </section>
+  <div id="map" role="region" aria-label="Carte du voyage"></div>
+</div>
+</main>
+<footer><a href="https://transitous.org/sources/">Horaires et tracés · Transitous</a> · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a> · <a href="https://github.com/alexdauchez/outil-train">Code et contact</a></footer>
+</html>

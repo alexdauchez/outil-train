@@ -1,0 +1,27 @@
+:root { color-scheme: light; font: 16px/1.5 "Atkinson Hyperlegible Next", system-ui, sans-serif; color: #182c36; background: #eff5f4; --ink: #12524b; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0 auto; max-width: 78rem; padding: 0 clamp(.8rem,3vw,2.5rem); }
+header { padding: 1.1rem 0 .75rem; }
+h1 { letter-spacing: -.045em; font-size: clamp(1.8rem,4vw,2.7rem); margin: 0; }
+form, #stations { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; background: white; padding: .9rem; border: 1px solid #c8dcd7; border-radius: .6rem; }
+#stations { margin-top: .75rem; }
+label { display: grid; gap: .28rem; font-weight: 650; font-size: .94rem; }
+form label:nth-child(-n+2), #stations label { flex: 1 1 9rem; min-width: 0; }
+.check { display: flex; align-items: center; min-height: 2.75rem; }
+input, select, button { font: inherit; border-radius: .35rem; min-height: 2.75rem; }
+input, select { border: 1px solid #8ba8a2; background: white; padding: .32rem .5rem; max-width: 100%; min-width: 0; }
+input[type=checkbox] { accent-color: var(--ink); width: 1.1rem; }
+button { cursor: pointer; background: var(--ink); color: white; padding: .4rem .85rem; border: 0; font-weight: 700; }
+button:disabled { opacity: .6; cursor: wait; }
+.journey { display: grid; grid-template-columns: minmax(17rem, 2fr) minmax(0, 3fr); gap: .9rem; align-items: start; }
+.journey section { background: white; border: 1px solid #c8dcd7; border-radius: .6rem; padding: .9rem; min-width: 0; }
+#legs { list-style: none; padding: 0; margin-bottom: 0; }
+#legs > li { border-left: 4px solid; padding: .3rem .6rem .45rem; }
+#legs > .change { border: 0; padding: .65rem .2rem; font-weight: 700; font-size: .92rem; }
+summary { cursor: pointer; color: var(--ink); }
+.stops { margin: .3rem 0; padding-left: 1.25rem; }
+#map { min-height: 28rem; height: min(64vh, 46rem); background: #dcebe7; border-radius: .6rem; }
+footer { margin: 1rem 0; font-size: .9rem; }
+a { color: var(--ink); }
+@media (max-width: 700px) { .journey { grid-template-columns: 1fr; } #map { height: 50vh; min-height: 18rem; } }
