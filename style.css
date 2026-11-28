@@ -52,6 +52,23 @@ input[type=checkbox], input[type=radio] { accent-color: #e2e2e2; width: 1.1rem; 
 #via-night-control { display: flex; flex-wrap: wrap; align-items: end; gap: .45rem .75rem; }
 button { cursor: pointer; background: var(--control); color: white; padding: .4rem .85rem; border: 0; font-weight: 700; }
 #search button[type=submit] { background: #fff; color: var(--control); }
+.route-endpoints {
+  flex: 2 1 20rem;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 2.75rem minmax(0, 1fr);
+  gap: .45rem;
+}
+.route-endpoints input { width: 100%; }
+#swap-stations { display: grid; place-items: center; padding: 0; }
+#swap-stations::after {
+  content: '';
+  width: 1.12rem;
+  height: 1.25rem;
+  background: currentColor;
+  mask: url('icones/inversion.svg') center / contain no-repeat;
+}
+#swap-stations:is(:hover, :focus-visible) { color: var(--fare-accent); }
 .button-outline { box-shadow: inset 0 0 0 2px var(--outline-color, currentColor); }
 .button-outline:focus-visible { box-shadow: inset 0 -3px var(--fare-accent), inset 0 0 0 2px var(--outline-color, currentColor); }
 button:disabled { opacity: .6; cursor: wait; }

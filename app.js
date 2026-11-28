@@ -163,11 +163,18 @@ viaNightField.addEventListener('change', () => {
   updateViaStay();
 });
 updateViaStay();
+function placeQueries() {
+  return placeFields.map(field => upperFirst(field.value.trim()));
+}
+
 function updateSearchNotice() {
-  const via = viaField.value.trim();
+  const queries = placeQueries();
+  const via = queries[2];
   const stay = viaStayField.value.trim().toLowerCase();
   const parsedStay = /^\d*$/.test(stay) ? Number(stay) : stay;
-  const changed = displayedCriteria && (upperFirst(via) !== upperFirst(displayedCriteria.queries[2]) ||
+  const changed = displayedCriteria && (queries.some((query,index) => query !== upperFirst(displayedCriteria.queries[index])) ||
+    (displayedCriteria.stations && stationSelection?.selectors.some((select,index) =>
+      select && stationId(stationSelection.candidates[index][select.selectedIndex]) !== displayedCriteria.stations[index])) ||
     (via && parsedStay !== (displayedCriteria.viaStay || 0)) ||
     (via && parsedStay === 'nuit' && viaNextDepartureField.value !== displayedCriteria.viaNextDeparture));
   el('search-refresh').hidden = !changed;
@@ -622,6 +629,31 @@ function stationChoices(queries, candidates, selected = []) {
   stationSelection = {queries:queries.map(upperFirst), candidates, selectors};
 }
 
+el('swap-stations').addEventListener('click', () => {
+  const queries = placeQueries();
+  if (!queries[0] && !queries[1]) return;
+
+  active?.abort();
+  active = null;
+  extraStatus.hidden = true;
+  if (!displayedCriteria) status.textContent = '';
+
+  const order = [1,0,2];
+  const swapped = order.map(index => queries[index]);
+  [placeFields[0].value,placeFields[1].value] = swapped;
+  if (stationSelection && queries.every((query,index) => query === stationSelection.queries[index])) {
+    const {candidates,selectors} = stationSelection;
+    stationChoices(swapped,order.map(index => candidates[index]),
+      order.map(index => selectors[index]?.selectedIndex ?? 0));
+  } else {
+    stationSelection = null;
+    el('stations').hidden = true;
+    restoreStationsButton.hidden = !displayedCriteria ||
+      swapped.some((query,index) => query !== upperFirst(displayedCriteria.queries[index]));
+  }
+  updateSearchNotice();
+});
+
 const stationId = place => place?.stopId || place?.id || place?.name || '';
 
 function lookupStationChoices(queries,signal) {
@@ -640,7 +672,8 @@ restoreStationsButton.addEventListener('click',async () => {
   const deadline = setTimeout(() => controller.abort(),searchTimeout);
   try {
     const candidates = await lookupStationChoices(criteria.queries,controller.signal);
-    if (displayedCriteria !== criteria) return;
+    if (displayedCriteria !== criteria ||
+      placeQueries().some((query,index) => query !== upperFirst(criteria.queries[index]))) return;
     if (candidates.some(list => !list.length)) throw new Error('Gare introuvable. Préciser le nom du lieu ou de la gare.');
     const selected = candidates.map((list,index) => list.findIndex(place => stationId(place) === criteria.stations?.[index]));
     stationChoices(criteria.queries,candidates,selected);
