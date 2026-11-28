@@ -1,32 +1,109 @@
 <!doctype html>
 <html lang="fr">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="color-scheme" content="dark">
+<meta name="darkreader-lock">
 <title>Outil Train</title>
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=59">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js"></script>
-<header><h1>Outil Train</h1></header>
+<script type="module" src="app.js?v=62"></script>
+</head>
+<body>
+<header>
+  <h1>Outil Train</h1>
+  <div class="research-navigation">
+    <ul id="recent-researches" aria-label="Dernières recherches" hidden></ul>
+    <details id="research-history">
+      <summary>Historique</summary>
+      <p id="history-empty">Aucune recherche chiffrée enregistrée.</p>
+      <ul id="history-list" hidden></ul>
+      <div class="history-actions">
+        <button type="button" id="export-research">Exporter</button>
+        <button type="button" id="import-research">Importer</button>
+        <input id="research-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p id="history-status" role="status" hidden></p>
+    </details>
+  </div>
+</header>
 <main>
-<form id="search">
-  <label>Départ<input id="from" placeholder="Narbonne" autocomplete="off" required></label>
-  <label>Arrivée<input id="to" placeholder="Die" autocomplete="off" required></label>
-  <label>Date<input id="day" type="date" required></label>
-  <label>À partir de<input id="time" type="time" value="06:00" required></label>
-  <label class="check"><input id="regional" type="checkbox" checked> Régional</label>
-  <button type="submit">Rechercher</button>
+<form id="search" autocomplete="off">
+  <input id="from" class="station-query" aria-label="Gare de départ" placeholder="Gare de départ" required>
+  <input id="to" class="station-query" aria-label="Gare d’arrivée" placeholder="Gare d’arrivée" required>
+  <div class="date-picker">
+    <input id="day" type="date" aria-label="Date du voyage" required>
+    <button id="date-trigger" type="button" aria-expanded="false" aria-controls="calendar" hidden></button>
+    <div id="calendar" class="calendar" role="group" aria-label="Calendrier du voyage" hidden>
+      <div class="calendar-header">
+        <button id="calendar-previous" type="button" aria-label="Mois précédent">‹</button>
+        <strong id="calendar-month" aria-live="polite"></strong>
+        <button id="calendar-next" type="button" aria-label="Mois suivant">›</button>
+      </div>
+      <div class="calendar-grid" aria-hidden="true">
+        <span>L</span><span>M</span><span>M</span><span>J</span><span>V</span><span>S</span><span>D</span>
+      </div>
+      <div id="calendar-days" class="calendar-grid"></div>
+      <button id="calendar-today" type="button">Aujourd’hui</button>
+    </div>
+  </div>
+  <input id="time" type="time" aria-label="Heure de départ" value="09:00" required>
+  <input id="via" class="station-query" aria-label="Via une gare" placeholder="Via gare">
+  <div class="filters" role="group" aria-label="Type de trains">
+    <label class="check"><input id="regional" name="rail-mode" type="radio" value="regional"> Régional</label>
+    <label class="check"><input id="avoid-high-speed" name="rail-mode" type="radio" value="classic"> Sans grande vitesse</label>
+    <label class="check"><input id="all-trains" name="rail-mode" type="radio" value="all" checked> Tous</label>
+  </div>
+  <label class="check"><input id="direct" type="checkbox"> Direct</label>
+  <label class="transfer-time">Temps corresp. mini
+    <span class="transfer-value"><input id="min-transfer" type="text" inputmode="numeric" maxlength="2" pattern="[0-9]{1,2}" value="5" required> minutes</span>
+  </label>
+  <label class="transfer-time" id="via-stay-control" hidden>Arrêt au via (minutes ou nuit)<input id="via-stay" type="text" placeholder="50 ou nuit"></label>
+  <div id="via-night-control" hidden>
+    <label class="check"><input id="via-night" type="checkbox"> Nuit sur place</label>
+    <label id="via-next-departure-control" hidden>Départ le lendemain<input id="via-next-departure" type="time" value="08:00" required disabled></label>
+  </div>
+  <button id="search-button" type="submit">Rechercher</button>
 </form>
-<div id="stations" hidden></div>
-<p id="status" role="status">Saisir deux noms de gare pour lancer la recherche.</p>
-<div class="journey" id="journey" hidden>
-  <section aria-label="Voyages proposés">
-    <label>Voyage<select id="trips"></select></label>
-    <ol id="legs"></ol>
-  </section>
-  <div id="map" role="region" aria-label="Carte du voyage"></div>
+<p id="search-refresh" role="status" hidden>Relancer la recherche pour appliquer les critères modifiés.</p>
+<button id="restore-stations" type="button" hidden>Choisir les gares</button>
+<div id="stations" role="group" aria-labelledby="stations-title" hidden></div>
+<p id="status" role="status"></p>
+<p id="search-more" role="status" hidden></p>
+<section id="comparison" aria-label="Comparaison des voyages" hidden>
+  <div id="comparison-header">
+    <h2 id="comparison-title">
+      <span id="comparison-relation"></span>
+      <span id="comparison-date"></span>
+    </h2>
+    <nav id="journey-shortcuts" aria-label="Accéder aux horaires des voyages" hidden></nav>
+  </div>
+  <button id="comparison-more" type="button" aria-controls="comparison-table" hidden></button>
+  <table id="comparison-table">
+    <colgroup><col><col class="fare-track"></colgroup>
+    <thead><tr>
+      <th colspan="2">
+        <div class="comparison-sorts" role="group" aria-label="Trier les voyages">
+          <button type="button" class="comparison-sort" data-sort="departure">Voyage <span aria-hidden="true">▲</span></button>
+          <button type="button" class="comparison-sort" data-sort="duration">Durée <span aria-hidden="true">▲</span></button>
+          <button type="button" class="comparison-sort" data-sort="changes" aria-label="Correspondances">Corresp. <span aria-hidden="true">▲</span></button>
+          <button type="button" class="comparison-sort" data-sort="trainline">Tarif <span aria-hidden="true">▲</span></button>
+        </div>
+      </th>
+    </tr></thead>
+  </table>
+  <p id="comparison-message" role="status" hidden></p>
+</section>
+<div id="journey-home">
+  <div id="journey" hidden>
+    <div id="map" role="region" aria-label="Carte du voyage"></div>
+    <p id="map-status" role="status" hidden></p>
+  </div>
 </div>
 </main>
 <footer><a href="https://transitous.org/sources/">Horaires et tracés · Transitous</a> · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a> · <a href="https://github.com/alexdauchez/outil-train">Code et contact</a></footer>
+</body>
 </html>
