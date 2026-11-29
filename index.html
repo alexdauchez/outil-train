@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=98">
+<link rel="stylesheet" href="style.css?v=102">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=105"></script>
+<script type="module" src="app.js?v=112"></script>
 </head>
 <body>
 <header>
@@ -36,9 +36,15 @@
 <main>
 <form id="search" autocomplete="off">
   <div class="route-endpoints">
-    <input id="from" class="station-query" aria-label="Gare de départ" placeholder="Gare de départ" required>
+    <div class="station-field">
+      <input list="from-suggestions" id="from" class="station-query" aria-label="Gare de départ" placeholder="Gare de départ" required>
+      <button class="clear-station" hidden type="button" tabindex="-1" aria-label="Effacer le départ">×</button>
+    </div>
     <button id="swap-stations" type="button" aria-label="Inverser le départ et l’arrivée" title="Inverser le départ et l’arrivée"></button>
-    <input id="to" class="station-query" aria-label="Gare d’arrivée" placeholder="Gare d’arrivée" required>
+    <div class="station-field">
+      <input list="to-suggestions" id="to" class="station-query" aria-label="Gare d’arrivée" placeholder="Gare d’arrivée" required>
+      <button class="clear-station" hidden type="button" tabindex="-1" aria-label="Effacer l’arrivée">×</button>
+    </div>
   </div>
   <div class="date-picker">
     <input id="day" type="date" aria-label="Date du voyage" required>
@@ -57,7 +63,13 @@
     </div>
   </div>
   <input id="time" type="time" aria-label="Heure de départ" value="09:00" required>
-  <input id="via" class="station-query" aria-label="Via une gare" placeholder="Via gare">
+  <div class="station-field">
+    <input list="via-suggestions" id="via" class="station-query" aria-label="Via une gare" placeholder="Via gare">
+    <button class="clear-station" hidden type="button" tabindex="-1" aria-label="Effacer l’étape">×</button>
+  </div>
+  <datalist id="from-suggestions"></datalist>
+  <datalist id="to-suggestions"></datalist>
+  <datalist id="via-suggestions"></datalist>
   <div class="search-filters">
     <div class="filters" role="group" aria-label="Type de trains">
       <label class="check"><input id="regional" name="rail-mode" type="radio" value="regional"> Régional</label>
@@ -94,6 +106,7 @@
     <span id="direct-status" role="status"></span>
   </div>
   <div id="comparison-header">
+    <button id="clear-results" class="research-remove" type="button" aria-label="Effacer les résultats affichés" title="Effacer les résultats affichés">×</button>
     <h2 id="comparison-title">
       <span id="comparison-relation"></span>
       <span id="comparison-date"></span>
