@@ -1,4 +1,5 @@
 import trainlineStations from './vendor/trainline-stations.js?v=3';
+import {setupSync} from './sync.js?v=1';
 import {openResearchHistory, readResearchHistory, writeResearchHistory, searchIdentity, readResearchBackup, validResearch} from './research-history.js?v=4';
 
 const priceFormat = new Intl.NumberFormat('fr-FR', {style:'currency',currency:'EUR'});
@@ -206,6 +207,10 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   const notes = readLocal(storageKey + '-notes') || {};
   const legacySplits = readLocal(storageKey + '-splits') || {};
   const savedCuts = readLocal(storageKey + '-cuts') || {};
+  const groups = {prices,notes,cuts:savedCuts,legacySplits};
+  const storageNames = {prices:'-prices',notes:'-notes',cuts:'-cuts',legacySplits:'-splits'};
+  const shadows = Object.fromEntries(Object.entries(groups).map(([name,data]) => [name,JSON.parse(JSON.stringify(data))]));
+  let sync;
   const recentList = document.getElementById('recent-researches');
   const historyList = document.getElementById('history-list');
   const historyEmpty = document.getElementById('history-empty');
@@ -251,7 +256,22 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   function save(key, value) {
     if (key === storageKey && value && removedSearches.has(searchIdentity(value.search))) return;
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      const group = Object.keys(groups).find(name => key === storageKey + storageNames[name]);
+      if (!group) {
+        localStorage.setItem(key,JSON.stringify(value));
+        return;
+      }
+      const disk = readLocal(key) || {};
+      const previous = shadows[group];
+      for (const field of new Set([...Object.keys(value),...Object.keys(previous)])) {
+        if (JSON.stringify(previous[field]) === JSON.stringify(value[field])) continue;
+        if (Object.hasOwn(value,field)) disk[field] = value[field];
+        else delete disk[field];
+        sync?.touch(group,field,value[field]);
+      }
+      localStorage.setItem(key,JSON.stringify(disk));
+      replaceMap(value,disk);
+      shadows[group] = JSON.parse(JSON.stringify(disk));
     } catch {
       announce('Enregistrement local indisponible. Les saisies restent visibles dans cet onglet.');
     }
@@ -341,6 +361,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
         const latest = readLocal(storageKey);
         if (validResearch(latest) && searchIdentity(latest.search) === id) save(storageKey,null);
         updateResearchLists();
+        sync?.touch('history',id);
         historyNotice('Recherche supprimée.');
       } catch {
         button.disabled = false;
@@ -365,12 +386,108 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       try {
         await writeResearchHistory(database,[record]);
         historyEntries.set(id,record);
+        sync?.touch('history',id);
         updateResearchLists();
       } catch {
         historyNotice('Enregistrement dans l’historique impossible.');
       }
       return database;
     });
+  }
+
+  function replaceMap(target,source) {
+    for (const key of Object.keys(target)) if (!Object.hasOwn(source,key)) delete target[key];
+    Object.assign(target,source);
+  }
+  async function collectSyncFields() {
+    const db = await historyWork;
+    if (!db) throw Error('Historique local indisponible.');
+    const fields = new Map();
+    const records = await readResearchHistory(db);
+    const latest = readLocal(storageKey);
+    if (validResearch(latest)) records.unshift({id:searchIdentity(latest.search),updated:0,snapshot:latest});
+    records.sort((a,b) => a.updated-b.updated);
+    for (const record of records) {
+      const id = searchIdentity(record.snapshot.search);
+      if (removedSearches.has(id) && record.updated === 0) continue;
+      const field = JSON.stringify(['history',id]);
+      const previous = fields.get(field);
+      const entries = new Map(record.snapshot.entries.map(item => [item.key,item]));
+      for (const item of previous?.snapshot.entries || []) if (!entries.has(item.key)) entries.set(item.key,item);
+      fields.set(field,{...record,id,snapshot:{...record.snapshot,entries:[...entries.values()]}});
+    }
+    for (const [group,suffix] of Object.entries(storageNames)) {
+      for (const [key,value] of Object.entries(readLocal(storageKey+suffix) || {})) fields.set(JSON.stringify([group,key]),value);
+    }
+    return fields;
+  }
+  function refreshSyncedFares() {
+    if (!state?.entries.length || panel.hidden) return;
+    const active = document.activeElement;
+    if (panel.contains(active) && active.matches('input,textarea')) {
+      active.addEventListener('blur',() => setTimeout(refreshSyncedFares,0),{once:true});
+    } else render();
+  }
+  async function applySyncFields(rows,expected) {
+    if (!rows.length) return;
+    // Les écritures d'historique utilisent la même file que les saisies locales.
+    const db = await historyWork;
+    const job = historyWork.then(async () => {
+      const stored = await readResearchHistory(db);
+      const byId = new Map(stored.map(record => [record.id,record]));
+      const writes = [], removals = [], maps = new Map();
+      for (const {id,value} of rows) {
+        const [group,key] = JSON.parse(id);
+        if (group === 'history') {
+          const current = byId.get(key) || byId.get('recent:'+key);
+          if (current && current.updated > (expected.get(id)?.updated ?? 0)) continue;
+          if (value === null) removals.push(key,'recent:'+key);
+          else {
+            if (!validResearch(value.snapshot) || value.id !== searchIdentity(value.snapshot.search) || value.id !== key) throw Error('Historique distant invalide.');
+            writes.push(value);
+          }
+        } else {
+          if (!Object.hasOwn(groups,group) || !key.startsWith('[')) throw Error('Champ distant invalide.');
+          if (!maps.has(group)) maps.set(group,readLocal(storageKey+storageNames[group]) || {});
+          const map = maps.get(group);
+          if (JSON.stringify(map[key] ?? null) !== JSON.stringify(expected.get(id) ?? null)) continue;
+          if (value === null) delete map[key];
+          else map[key] = value;
+        }
+      }
+      for (const [group,map] of maps) {
+        localStorage.setItem(storageKey+storageNames[group],JSON.stringify(map));
+        replaceMap(groups[group],map);
+        shadows[group] = JSON.parse(JSON.stringify(map));
+      }
+      if (writes.length || removals.length) await writeResearchHistory(db,writes,removals);
+      for (const key of removals) {
+        if (key.startsWith('recent:')) recentEntries.delete(key);
+        else { historyEntries.delete(key); removedSearches.add(key); }
+      }
+      for (const record of writes) {
+        historyEntries.set(record.id,record);
+        removedSearches.delete(record.id);
+      }
+      const latest = readLocal(storageKey);
+      if (latest && removals.includes(searchIdentity(latest.search))) save(storageKey,null);
+      updateResearchLists();
+      if (maps.size) refreshSyncedFares();
+      return db;
+    });
+    historyWork = job.catch(() => db);
+    await job;
+  }
+  function describeSyncField(group,key) {
+    const label = {prices:'Tarif',notes:'Commentaire',cuts:'Découpage',legacySplits:'Découpage'}[group];
+    for (const {snapshot} of [...historyEntries.values(),...recentEntries.values()]) {
+      const item = snapshot.entries.find(item => key===item.key || key.startsWith(item.key+'|'));
+      if (!item) continue;
+      const [from,to] = snapshot.search.queries;
+      const suffix = key.includes('|lodging|') ? ' · Hébergement' : '';
+      return label+' · '+from+' → '+to+' · '+snapshot.search.day+' · '+new Date(item.legs[0].startTime).toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit',timeZone:item.legs[0].from.tz})+suffix;
+    }
+    return label+' · '+key;
   }
 
   function openSaved(snapshot) {
@@ -435,6 +552,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
             else if (backup.latest) openSaved(backup.latest);
           }
           updateResearchLists();
+          sync?.schedule();
           historyNotice('Sauvegarde importée.');
         } catch (error) {
           historyNotice(error.message);
@@ -2060,6 +2178,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     return {...state.search,mode:filter,direct,departureZone:entries[0]?.legs[0]?.from.tz};
   }
 
+  sync = setupSync({collect:collectSyncFields,apply:applySyncFields,describe:describeSyncField});
   return {
     updateTitle,
     stationCity:place => trainlineStation(place.name,place,true),
