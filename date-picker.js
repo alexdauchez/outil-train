@@ -24,16 +24,20 @@ export function createDatePicker(input, getToday) {
   const popup = picker.querySelector('#calendar');
   const month = picker.querySelector('#calendar-month');
   const days = picker.querySelector('#calendar-days');
+  const previous = picker.querySelector('#calendar-previous');
+  const next = picker.querySelector('#calendar-next');
   let activeDay;
 
   function renderDays(focus = false) {
+    const today = getToday();
+    if (dateKey(activeDay) < today) activeDay = new Date(today);
+    const activeKey = dateKey(activeDay);
+    previous.disabled = activeKey.slice(0,7) === today.slice(0,7);
     const text = monthLabel.format(activeDay);
     if (month.textContent !== text) month.textContent = text;
     const monthStart = new Date(activeDay);
     monthStart.setUTCDate(1);
     const gridStart = addDays(monthStart, -((monthStart.getUTCDay() + 6) % 7));
-    const today = getToday();
-    const activeKey = dateKey(activeDay);
     let focusButton;
     const cells = [];
     for (let i = 0; i < 42; i++) {
@@ -47,7 +51,8 @@ export function createDatePicker(input, getToday) {
       button.setAttribute('aria-pressed',key === input.value);
       if (key === today) button.setAttribute('aria-current','date');
       button.classList.toggle('adjacent-month', date.getUTCMonth() !== monthStart.getUTCMonth());
-      button.tabIndex = key === activeKey ? 0 : -1;
+      button.disabled = key < today;
+      button.tabIndex = !button.disabled && key === activeKey ? 0 : -1;
       if (button.tabIndex === 0) focusButton = button;
       cells.push(button);
     }
@@ -74,6 +79,7 @@ export function createDatePicker(input, getToday) {
   }
 
   function choose(key) {
+    if (key < getToday()) return;
     close(true);
     setValue(key);
     input.dispatchEvent(new Event('change',{bubbles:true}));
@@ -96,8 +102,8 @@ export function createDatePicker(input, getToday) {
     renderDays(true);
     position();
   });
-  for (const [id,offset] of [['calendar-previous',-1],['calendar-next',1]]) {
-    picker.querySelector('#' + id).addEventListener('click', () => {
+  for (const [button,offset] of [[previous,-1],[next,1]]) {
+    button.addEventListener('click', () => {
       activeDay = addMonths(activeDay,offset);
       renderDays();
     });
@@ -136,5 +142,5 @@ export function createDatePicker(input, getToday) {
   sync();
   input.hidden = true;
   trigger.hidden = false;
-  return {setValue};
+  return {setValue,sync};
 }
