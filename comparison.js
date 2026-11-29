@@ -1,8 +1,10 @@
-import {openResearchHistory, readResearchHistory, writeResearchHistory, searchIdentity, readResearchBackup, validResearch} from './research-history.js?v=3';
+import trainlineStations from './vendor/trainline-stations.js?v=3';
+import {openResearchHistory, readResearchHistory, writeResearchHistory, searchIdentity, readResearchBackup, validResearch} from './research-history.js?v=4';
 
 const priceFormat = new Intl.NumberFormat('fr-FR', {style:'currency',currency:'EUR'});
 const shortcutPriceFormat = new Intl.NumberFormat('fr-FR', {style:'currency',currency:'EUR',trailingZeroDisplay:'stripIfInteger'});
 const storageKey = 'outil-train-comparaison-v1';
+const lodgingKey = (item,transfer) => item.key + '|lodging|' + transfer.legIndex;
 const longDateOptions = {weekday:'long', day:'numeric', month:'long', timeZone:'UTC'};
 const longDate = new Intl.DateTimeFormat('fr-FR', longDateOptions);
 const longDateWithYear = new Intl.DateTimeFormat('fr-FR', {...longDateOptions, year:'numeric'});
@@ -181,8 +183,8 @@ function alignTicketPrices(card) {
   }
 }
 
-export function createComparison({node, pick, localDateTime, sameStation, stationName, stationText, journeySequence, rideColor, changesIn,
-  findAlternatives, findSameDay, alternativePlaces, searchTimeout, ticketTimes, describeJourney, matchesMode, currentDay, meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch, onFilter}) {
+export function createComparison({node, pick, localDateTime, sameStation, stationName, stationText, journeySequence, rideColor, changesIn, normalizedName, distanceKm,
+  findAlternatives, findSameDay, alternativePlaces, searchTimeout, ticketTimes, describeJourney, journeyTime, matchesNightPreference, matchesMode, overnightCity, currentDay, meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch, onFilter}) {
   const panel = document.getElementById('comparison');
   const table = document.getElementById('comparison-table');
   const fixedHeader = document.getElementById('comparison-header');
@@ -207,6 +209,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   const fileInput = document.getElementById('research-file');
   const historyEntries = new Map();
   const recentEntries = new Map();
+  const removedSearches = new Set();
   let state;
   let rowNodes = [];
   let orderedIndexes = [];
@@ -217,8 +220,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       const entries = record.id.startsWith('recent:') ? recentEntries : historyEntries;
       entries.set(record.id,record);
     }
-    updateHistory();
-    updateRecent();
+    updateResearchLists();
     return database;
   }).catch(() => {
     historyNotice('Historique local indisponible.');
@@ -236,6 +238,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   }
 
   function save(key, value) {
+    if (key === storageKey && value && removedSearches.has(searchIdentity(value.search))) return;
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch {
@@ -248,45 +251,100 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     historyStatus.textContent = text;
   }
 
-  function searchLabel(search) {
-    const [from,to,via] = search.queries.map(upperFirst);
-    const stop = via ? ' via ' + via : '';
-    return from + ' → ' + to + stop + ' · ' + formatTravelDate(new Date(search.day),longDateWithYear) + ' · ' + search.time;
-  }
-
   function renderResearchList(list,records) {
     list.hidden = !records.length;
     list.replaceChildren();
-    const pricedKeys = Object.keys(prices).filter(key => storedPrice(key) !== null);
+    const pricedKeys = Object.keys(prices).filter(key => !key.includes('|lodging|') && storedPrice(key) !== null);
     for (const {snapshot} of records) {
-      const button = node('button','',node('li','',list));
+      const item = node('li','',list);
+      const button = node('button','',item);
       button.type = 'button';
       button.className = 'research-entry';
-      node('span',searchLabel(snapshot.search),button);
-      const amount = bestResearchFare(snapshot.entries,pricedKeys);
-      if (amount !== null) node('strong',shortcutPriceFormat.format(amount / 100),button).className = 'research-fare';
+      const {search,entries} = snapshot;
+      const [from,to,via] = search.queries.map(upperFirst);
+      const label = node('span','',button);
+      node('span',from,label).className = 'research-place';
+      label.append(' → ');
+      node('span',to,label).className = 'research-place';
+      if (via) {
+        label.append(' via ');
+        node('span',via,label).className = 'research-place';
+        if (search.viaStay === 'nuit') {
+          const moon = node('span','',label);
+          moon.className = 'night-icon research-night';
+          moon.setAttribute('role','img');
+          moon.setAttribute('aria-label','Nuit sur place');
+        }
+      }
+      label.append(' · ' + formatTravelDate(new Date(search.day),longDateWithYear));
+      if (search.sleeperOnly) label.append(' · Train couchettes');
+      const amount = bestResearchFare(entries,pricedKeys,search);
+      if (amount !== null) node('strong',shortcutPriceFormat.format(amount / 100),button).className = 'fare-pill';
       button.addEventListener('click',() => openSaved(snapshot));
+      const remove = node('button','×',item);
+      remove.type = 'button';
+      remove.className = 'research-remove';
+      remove.setAttribute('aria-label','Supprimer de l’historique · ' + label.textContent);
+      remove.title = 'Supprimer de l’historique';
+      remove.addEventListener('click',() => removeResearch(snapshot.search,remove));
     }
   }
 
-  function updateHistory() {
-    historyEmpty.hidden = historyEntries.size > 0;
-    renderResearchList(historyList,[...historyEntries.values()].sort((a,b) => b.updated - a.updated));
+  const byRecent = (a,b) => b.updated - a.updated;
+  function updateResearchLists() {
+    const history = [...historyEntries.values()].sort(byRecent);
+    const recent = [...recentEntries.values()].sort(byRecent).slice(0,recentLimit);
+    const shown = new Set(recent.map(record => searchIdentity(record.snapshot.search)));
+    for (const record of history) {
+      if (recent.length >= recentLimit) break;
+      if (shown.has(record.id)) continue;
+      recent.push(record);
+      shown.add(record.id);
+    }
+    const latest = state?.entries.length ? state : readLocal(storageKey);
+    if (!recent.length && validResearch(latest) && !removedSearches.has(searchIdentity(latest.search))) {
+      recent.push({snapshot:latest});
+    }
+    const older = history.filter(record => !shown.has(record.id));
+    historyEmpty.hidden = older.length > 0;
+    renderResearchList(recentList,recent);
+    renderResearchList(historyList,older);
   }
 
-  function updateRecent() {
-    const records = [...recentEntries.values()].sort((a,b) => b.updated - a.updated).slice(0,recentLimit);
-    const latest = state?.entries.length ? state : readLocal(storageKey);
-    if (!records.length && validResearch(latest)) records.push({snapshot:latest});
-    renderResearchList(recentList,records);
+  function removeResearch(search,button) {
+    const id = searchIdentity(search);
+    button.disabled = true;
+    historyWork = historyWork.then(async database => {
+      if (!database) {
+        button.disabled = false;
+        historyNotice('Historique local indisponible.');
+        return database;
+      }
+      try {
+        const recentId = 'recent:' + id;
+        await writeResearchHistory(database,[],[id,recentId]);
+        removedSearches.add(id);
+        recentEntries.delete(recentId);
+        historyEntries.delete(id);
+        const latest = readLocal(storageKey);
+        if (validResearch(latest) && searchIdentity(latest.search) === id) save(storageKey,null);
+        updateResearchLists();
+        historyNotice('Recherche supprimée.');
+      } catch {
+        button.disabled = false;
+        historyNotice('Suppression impossible.');
+      }
+      return database;
+    });
   }
 
   function rememberRecent(seed = false) {
     if (!state?.entries.length || panel.hidden) return;
     const snapshot = {...state,entries:state.entries.slice()};
-    const id = 'recent:' + searchIdentity(snapshot.search);
+    const searchId = searchIdentity(snapshot.search);
+    const id = 'recent:' + searchId;
     historyWork = historyWork.then(async database => {
-      if (!database || (seed && recentEntries.size)) return database;
+      if (!database || removedSearches.has(searchId) || (seed && recentEntries.size)) return database;
       try {
         const updated = Math.max(Date.now(),...[...recentEntries.values()].map(recent => recent.updated + 1));
         const record = {id,updated,snapshot};
@@ -296,7 +354,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
         await writeResearchHistory(database,[record],removed.map(recent => recent.id));
         recentEntries.set(id,record);
         for (const recent of removed) recentEntries.delete(recent.id);
-        updateRecent();
+        updateResearchLists();
       } catch {
         historyNotice('Enregistrement dans les recherches récentes impossible.');
       }
@@ -307,13 +365,13 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   function remember() {
     if (!state?.entries.length || panel.hidden) return;
     const recorded = state.entries.some((item,index) => linePrice(item,index) !== null || pricedTickets(rowNodes[index]).length ||
-      hasNotes(item,rowNodes[index]));
+      hasNotes(item,rowNodes[index]) || [...rowNodes[index].nightPrices.values()].some(({key}) => storedPrice(key) !== null));
     if (!recorded) return;
     const snapshot = {...state, entries:state.entries.slice()};
     const id = searchIdentity(snapshot.search);
     const updated = Date.now();
     historyWork = historyWork.then(async database => {
-      if (!database) return null;
+      if (!database || removedSearches.has(id)) return database;
       const merged = new Map(historyEntries.get(id)?.snapshot.entries.map(item => [item.key,item]));
       for (const item of snapshot.entries) merged.set(item.key,item);
       const entries = [...merged.values()];
@@ -322,7 +380,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       try {
         await writeResearchHistory(database,[record]);
         historyEntries.set(id,record);
-        updateHistory();
+        updateResearchLists();
       } catch {
         historyNotice('Enregistrement dans l’historique impossible.');
       }
@@ -363,7 +421,10 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
           if (!database) throw new Error('Historique local indisponible.');
           const toImport = backup.history.filter(record => record.updated > (historyEntries.get(record.id)?.updated ?? -1));
           await writeResearchHistory(database,toImport);
-          for (const record of toImport) historyEntries.set(record.id,record);
+          for (const record of toImport) {
+            historyEntries.set(record.id,record);
+            removedSearches.delete(record.id);
+          }
           const recent = new Map(recentEntries);
           for (const record of backup.recent || []) {
             if (record.updated > (recent.get(record.id)?.updated ?? -1)) recent.set(record.id,record);
@@ -372,7 +433,10 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
           const retained = ordered.slice(0,recentLimit);
           await writeResearchHistory(database,retained,ordered.slice(recentLimit).map(record => record.id));
           recentEntries.clear();
-          for (const record of retained) recentEntries.set(record.id,record);
+          for (const record of retained) {
+            recentEntries.set(record.id,record);
+            removedSearches.delete(searchIdentity(record.snapshot.search));
+          }
           Object.assign(prices,backup.prices, {...prices});
           Object.assign(notes,backup.notes, {...notes});
           Object.assign(savedCuts,backup.cuts, {...savedCuts});
@@ -387,8 +451,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
             if (state?.entries.length) render();
             else if (backup.latest) openSaved(backup.latest);
           }
-          updateHistory();
-          updateRecent();
+          updateResearchLists();
           historyNotice('Sauvegarde importée.');
         } catch (error) {
           historyNotice(error.message);
@@ -409,8 +472,65 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     return ticketEndpoints(journey,full).join(' → ');
   }
 
-  function trainlineLink(journey,parent,endpoints,caption) {
-    const [from,to] = endpoints.map(sellerStation);
+  const stationLabels = name => name.split(/\s+\/\s+/u).map(normalizedName);
+  let trainlineStationsByLatitude;
+  function trainlineStation(name,place) {
+    if (!Number.isFinite(place?.lat) || !Number.isFinite(place.lon)) return null;
+    const latitudeBand = lat => Math.floor(lat * 100);
+    if (!trainlineStationsByLatitude) {
+      trainlineStationsByLatitude = new Map();
+      for (const [name,lat,lon,uic,city,frenchCity] of trainlineStations) {
+        const band = latitudeBand(lat);
+        if (!trainlineStationsByLatitude.has(band)) trainlineStationsByLatitude.set(band,[]);
+        trainlineStationsByLatitude.get(band).push({name,lat,lon,uic,city,frenchCity,label:normalizedName(name)});
+      }
+    }
+    const band = latitudeBand(place.lat);
+    const nearby = [band - 1,band,band + 1].flatMap(key => trainlineStationsByLatitude.get(key) || [])
+      .filter(station => distanceKm(place,station) < .3);
+    const codes = [place.stopId,place.parentId,place.id].flatMap(id => String(id || '').match(/(?<!\d)\d{7,8}(?!\d)/g) || []);
+    const unique = list => new Map(list.map(station => [station.name,station]));
+    const byCode = unique(nearby.filter(({uic}) => codes.includes(uic) || (uic.length === 8 && codes.includes(uic.slice(0,-1)))));
+    if (byCode.size === 1) return byCode.values().next().value;
+
+    const labels = stationLabels(name);
+    const byName = unique(nearby.filter(station => labels.includes(station.label)));
+    if (byName.size === 1) return byName.values().next().value;
+    if (byName.size > 1) return null;
+    // Un préfixe d'au moins deux mots ne remplace un libellé que s'il désigne une seule gare proche.
+    const byPrefix = unique(nearby.filter(station =>
+      station.label.includes(' ') && labels.some(label => label.startsWith(station.label + ' '))));
+    return byPrefix.size === 1 ? byPrefix.values().next().value : null;
+  }
+
+  function trainlineCity(city) {
+    const stations = new Map();
+    for (const group of city.groups) {
+      const station = trainlineStation(sellerStation(group.name),group);
+      if (station?.city) stations.set(station.name,station.city);
+    }
+    const cities = new Set(stations.values());
+    return stations.size >= 2 && cities.size === 1 ? cities.values().next().value : null;
+  }
+
+  function trainlineLink(journey,parent,endpoints,caption,full) {
+    const [from,to] = endpoints.map((name,index) => {
+      const fallback = sellerStation(name);
+      const place = index ? journey.to : journey.from;
+      const resolved = full && state.search.stationOptions?.candidates?.[index]?.[0];
+      if (resolved?.groups) return trainlineCity(resolved) || fallback;
+      const labels = stationLabels(name);
+      const explicitStation = !full ||
+        (resolved?.uniqueStationResult && sameStation(place,resolved)) ||
+        [place.name,stationName(place)].some(label =>
+          label && stationLabels(label).some(alias => labels.includes(alias)));
+      if (!explicitStation) return fallback;
+      const station = trainlineStation(fallback,place) || trainlineStation(sellerStation(place.name),place);
+      if (full && station?.city && [station.city,station.frenchCity].some(label => label && labels.includes(normalizedName(label)))) {
+        return station.city;
+      }
+      return station?.name || fallback;
+    });
     const day = state.search.day;
     const times = ticketTimes(journey.departure,journey.from,journey.legs.at(-1).endTime,journey.to,day);
     const link = node('a','',parent);
@@ -432,7 +552,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     const relation = endpoints.join(' → ');
     const control = node('div','',parent);
     control.className = 'fare-control';
-    const link = trainlineLink(journey,control,endpoints,caption);
+    const link = trainlineLink(journey,control,endpoints,caption,full);
     const schedule = link.querySelector('.seller-times');
     const preview = node('span','',control);
     preview.className = 'seller-times alternative-times';
@@ -464,8 +584,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       updateFare();
       save(storageKey + '-prices', prices);
       updatePriceLabels();
-      updateRecent();
-      updateHistory();
+      updateResearchLists();
       remember();
     });
     input.addEventListener('change', () => {
@@ -486,29 +605,54 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
 
   const fullKey = item => item.key + '|full|trainline';
   const storedPrice = key => cents(prices[key] || '');
-  const hasNotes = (item,row) => Boolean(notes[fullKey(item)] || row.tickets.some(({key}) => notes[key]));
+  const hasNotes = (item,row) => Boolean(notes[fullKey(item)] || row.tickets.some(({key}) => notes[key]) ||
+    [...row.nightPrices.values()].some(({key}) => notes[key]));
   const portionKey = (item,route) => item.key + '|portion|' + JSON.stringify(route.legs.map(leg =>
     [leg.tripId,leg.from.stopId || leg.from.name,leg.from.scheduledDeparture || leg.startTime,
       leg.to.stopId || leg.to.name,leg.to.scheduledArrival || leg.endTime]));
 
-  function renderFareNote(parent,key,caption) {
+  function noteUrl(value) {
+    try {
+      const url = new URL(/^www\./i.test(value) ? 'https://' + value : value);
+      return ['http:','https:'].includes(url.protocol) ? url.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function renderFareNote(parent,key,caption,{prompt = 'Commentaire',linkLabel,onUpdate} = {}) {
     const note = node('div','',parent);
     note.className = 'fare-note';
+    const link = linkLabel ? node('a',linkLabel,note) : null;
+    if (link) {
+      note.classList.add('lodging-note');
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
     const text = node('button','',note);
     text.type = 'button';
     const input = node('textarea','',note);
-    input.setAttribute('aria-label','Commentaire · ' + caption);
+    input.setAttribute('aria-label',link ? 'Nom, commentaire ou lien de l’hébergement' : 'Commentaire · ' + caption);
     input.rows = 2;
     input.hidden = true;
     function refresh() {
       const value = notes[key] || '';
-      text.textContent = value || 'Commentaire';
-      text.classList.toggle('is-written',Boolean(value));
+      const url = link ? noteUrl(value) : '';
+      if (link) {
+        link.hidden = !url;
+        if (url) link.href = url;
+        else link.removeAttribute('href');
+      }
+      text.textContent = url ? 'Modifier' : value || prompt;
+      text.classList.toggle('is-written',Boolean(value && !url));
+      if (url) text.setAttribute('aria-label','Modifier le lien hébergement');
+      else text.removeAttribute('aria-label');
     }
     refresh();
     text.addEventListener('click',() => {
       input.value = notes[key] || '';
       text.hidden = true;
+      if (link) link.hidden = true;
       input.hidden = false;
       document.addEventListener('pointerdown',finishOutside,true);
       input.focus();
@@ -525,6 +669,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       refresh();
       if (changed) {
         save(storageKey + '-notes',notes);
+        onUpdate?.();
         remember();
       }
     }
@@ -567,12 +712,16 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     return row.tickets.map(({key}) => storedPrice(key)).filter(value => value !== null);
   }
 
-  function bestResearchFare(entries,pricedKeys) {
+  function bestResearchFare(entries,pricedKeys,search) {
     let lowest = Infinity;
     for (const item of entries) {
       const entire = fullKey(item);
-      lowest = Math.min(lowest,storedPrice(entire) ?? Infinity);
-      if (!pricedKeys.some(key => key !== entire && key.startsWith(item.key + '|'))) continue;
+      const wholeFare = storedPrice(entire);
+      const hasSplitFare = pricedKeys.some(key => key !== entire && key.startsWith(item.key + '|'));
+      if (wholeFare === null && !hasSplitFare) continue;
+      if (!matchesNightPreference(item.legs,search)) continue;
+      lowest = Math.min(lowest,wholeFare ?? Infinity);
+      if (!hasSplitFare) continue;
       const choices = splitChoices(item.legs,sameStation);
       const selected = restoreCuts(item,choices);
       const cuts = choices.filter(choice => selected.includes(choice.key));
@@ -678,6 +827,17 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     if (state.entries.length) save(storageKey,state);
   });
 
+  function updateStayTotal(row,trainPrice) {
+    if (!row.stayTotal) return;
+    const nights = [...row.nightPrices.values()].map(({key}) => storedPrice(key));
+    const complete = trainPrice !== null && nights.every(price => price !== null);
+    row.stayTotal.hidden = !complete;
+    if (complete) {
+      const total = nights.reduce((sum,amount) => sum + amount,trainPrice);
+      row.stayTotalAmount.textContent = '= ' + shortcutPriceFormat.format(total / 100);
+    }
+  }
+
   function updatePriceLabels() {
     const fares = state.entries.map((item,index) => fareSummary(item,rowNodes[index]));
     const values = fares.map(({price},index) => rowNodes[index].card.hidden ? null : price)
@@ -686,6 +846,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     for (const [index,{sum,count,incomplete,price}] of fares.entries()) {
       const row = rowNodes[index];
       row.total.hidden = count === 0;
+      row.total.toggleAttribute('data-incomplete',incomplete);
+      updateStayTotal(row,price);
       const showCalculated = count > 0 && !incomplete && !row.wholeFare.input.value.trim();
       row.wholeFare.input.toggleAttribute('data-calculated',showCalculated);
       row.wholeFare.display.setAttribute('aria-hidden',String(!showCalculated));
@@ -699,12 +861,10 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
           : 'Total · ' + row.tickets.length + ' billets';
       }
       row.lowest.textContent = lowest !== null && price === lowest ? 'Moins cher parmi les prix affichés' : '';
-      const amount = price ?? (count ? sum : null);
-      const formatted = amount === null ? '' : shortcutPriceFormat.format(amount / 100);
-      const partial = price === null && count > 0;
-      row.shortcutFare.hidden = !formatted;
-      row.shortcutFare.textContent = partial ? '(' + formatted + ')' : formatted;
-      row.shortcut.setAttribute('aria-label',row.shortcutLabel + (formatted ? ' · ' + (partial ? 'Tarif partiel ' : 'Tarif ') + formatted : ''));
+      const formatted = price === null ? '' : shortcutPriceFormat.format(price / 100);
+      row.shortcutFare.hidden = price === null;
+      row.shortcutFare.textContent = formatted;
+      row.shortcut.setAttribute('aria-label',row.shortcutLabel + (formatted ? ' · Tarif ' + formatted : ''));
       row.refreshRecap();
     }
   }
@@ -716,8 +876,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     save(storageKey + '-cuts',savedCuts);
     renderTicketPlan(item,row);
     updatePriceLabels();
-    updateRecent();
-    updateHistory();
+    updateResearchLists();
     requestAnimationFrame(() => alignTicketPrices(row.card));
     remember();
     if (state.sort?.key === 'trainline') {
@@ -964,14 +1123,106 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     });
   }
 
-  function renderTransfer(item,row,parent,transfer,choice,selected = false) {
-    const group = node('div','',parent);
-    group.className = 'transfer-step' + (selected ? ' ticket-cut' : '');
-    if (transfer.overnight) {
-      const night = node('strong','',group);
-      night.className = 'night-icon';
-      stationText(node('span','',night),transfer.from,name => 'Nuit à ' + name);
+  function bookingUrl(city,checkin,checkout,zone) {
+    const days = (Date.parse(checkin) - Date.parse(currentDay(zone))) / 86400000;
+    if (days < 0 || checkout <= checkin) return null;
+    const filters = ['oos=1','review_score=80','price=EUR-min-45-1'];
+    if (days > 3) filters.splice(2,0,'fc=2');
+    const url = new URL('https://www.booking.com/searchresults.fr.html');
+    url.search = new URLSearchParams({tmpl:'searchresults',ss:city,checkin,checkout,
+      group_adults:'1',no_rooms:'1',order:'price',nflt:filters.join(';')});
+    if (days <= 3) url.searchParams.set('shortcut','1');
+    return url;
+  }
+
+  function renderOvernightStay(item,row,parent,transfer) {
+    const night = node('strong','',parent);
+    night.className = 'night-icon';
+    const caption = node('span','',night);
+    stationText(caption,transfer.from,name => 'Nuit à ' + name);
+    const from = transfer.from;
+    const station = trainlineStation(sellerStation(from.name),from);
+    const sellerCity = station?.city ? station : null;
+    overnightCity(from,state.search,sellerCity).then(city => {
+      if (!city || !night.isConnected) return;
+      transfer.lodgingCity = city.display;
+      const label = 'Nuit à ' + city.display;
+      const zone = from.tz || transfer.to.tz;
+      const checkin = localDateTime(new Date(item.legs[transfer.legIndex - 1].endTime),zone).day;
+      const checkout = localDateTime(new Date(item.legs[transfer.legIndex].startTime),zone).day;
+      const href = bookingUrl(city.name,checkin,checkout,zone);
+      if (!href) caption.replaceWith(document.createTextNode(label));
+      else {
+        const link = node('a',label,night);
+        link.className = 'booking-night';
+        link.href = href;
+        link.title = 'Rechercher un hébergement sur Booking.com';
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        caption.remove();
+        const price = row.nightPrices.get(transfer.legIndex);
+        const openStay = event => {
+          if (event.type === 'auxclick' && event.button !== 1) return;
+          const refreshed = bookingUrl(city.name,checkin,checkout,zone);
+          if (!refreshed) {
+            event.preventDefault();
+            return;
+          }
+          link.href = refreshed;
+          price?.reveal();
+        };
+        link.addEventListener('click',openStay,true);
+        link.addEventListener('auxclick',openStay,true);
+      }
+      row.refreshRecap();
+    });
+  }
+
+  function createNightPrice(item,transfer,onUpdate) {
+    const key = lodgingKey(item,transfer);
+    const control = document.createElement('div');
+    control.className = 'night night-price';
+    control.hidden = !Object.hasOwn(prices,key) && !notes[key];
+    const priceLabel = node('label','Prix de la nuit',control);
+    const amount = node('span','',priceLabel);
+    amount.className = 'night-price-amount';
+    const input = node('input','',amount);
+    input.className = 'night-price-input';
+    input.inputMode = 'decimal';
+    input.setAttribute('aria-label','Prix de la nuit sur place en euros');
+    input.value = prices[key] || '';
+    node('span','€',amount).setAttribute('aria-hidden','true');
+    renderFareNote(control,key,'Hébergement',{prompt:'Nom ou lien',linkLabel:'Lien hébergement',onUpdate});
+
+    function reveal() {
+      if (!control.hidden) return;
+      control.hidden = false;
+      prices[key] ??= '';
+      save(storageKey + '-prices',prices);
     }
+
+    function refresh() {
+      const amount = storedPrice(key);
+      input.setAttribute('aria-invalid',Boolean(input.value.trim() && amount === null));
+    }
+    refresh();
+    input.addEventListener('input',() => {
+      prices[key] = input.value.trim();
+      refresh();
+      save(storageKey + '-prices',prices);
+      onUpdate();
+      remember();
+    });
+    return {key,control,reveal};
+  }
+
+  function renderTransfer(item,row,parent,transfer,choice,selected = false) {
+    const price = transfer.overnight ? row.nightPrices.get(transfer.legIndex) : null;
+    const overnightRow = price && selected ? node('div','',parent) : null;
+    if (overnightRow) overnightRow.className = 'overnight-ticket-row';
+    const group = node('div','',overnightRow || parent);
+    group.className = 'transfer-step' + (selected && !overnightRow ? ' ticket-cut' : '');
+    if (transfer.overnight) renderOvernightStay(item,row,group,transfer);
     if (!transfer.overnight || transfer.stationChange) {
       const label = node('strong','',group);
       const prefix = transfer.stationChange ? 'Changer de gare · ' : 'Changer à ';
@@ -984,6 +1235,11 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       if (transfer.stationTravelTime) label.append(' · Transfert ' + transfer.stationTravelTime);
     }
     cutButton(group,item,row,choice,selected);
+    if (overnightRow) {
+      node('div','',overnightRow).append(price.control);
+    } else if (price) {
+      group.append(price.control);
+    }
     if (!selected) {
       const divider = node('span','',group);
       divider.className = 'transfer-divider';
@@ -991,15 +1247,21 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     }
   }
 
-  function rideStop(parent, place, {time,date}, kind) {
+  function rideStop(parent, place, when, kind) {
     const stop = node('div','',parent);
     stop.className = 'ride-stop ride-' + kind;
-    const clock = node('span','',stop);
-    clock.className = 'ride-clock';
-    node('strong',time,clock);
-    if (date) node('small',date,clock);
-    node('span',' · ',stop).setAttribute('aria-hidden','true');
-    stationText(node('span','',stop),place);
+    if (when) {
+      const clock = node('span','',stop);
+      clock.className = 'ride-clock';
+      node('strong',when.time,clock);
+      if (when.date) node('small',when.date,clock);
+      node('span',' · ',stop).setAttribute('aria-hidden','true');
+    } else {
+      stop.classList.add('ride-stop-no-time');
+    }
+    const content = node('span','',stop);
+    stationText(node('span','',content),place);
+    return content;
   }
 
   function renderRide(info,part,route,item,row) {
@@ -1029,11 +1291,15 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       list.className = 'stops';
       for (const [offset,stop] of intermediate.entries()) {
         const line = node('li','',list);
-        stationText(node('strong','',line),stop);
+        const instant = [stop.departure,stop.arrival,stop.scheduledDeparture,stop.scheduledArrival]
+          .find(value => Number.isFinite(Date.parse(value)));
+        const place = stop.tz ? stop : {...stop,tz:info.from.tz};
+        const when = instant && journeyTime(instant,place,state.search.day);
+        const content = rideStop(line,stop,when,'intermediate');
         const choice = row.choiceByKey.get('stop-' + index + '-' + (first + offset));
-        if (choice) cutButton(line,item,row,choice);
+        if (choice) cutButton(content,item,row,choice);
         const restriction = stop.cancelled ? 'Arrêt supprimé' : stopRestriction(stop);
-        if (restriction) node('small',restriction,line).className = 'stop-restriction';
+        if (restriction) node('small',restriction,content).className = 'stop-restriction';
       }
     }
     details.open = row.openStops.has(index);
@@ -1097,9 +1363,10 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
 
     const fareText = amount => amount === null ? '' : shortcutPriceFormat.format(amount / 100);
     const stopText = (place,{time,date}) => (date ? date + ' à ' : '') + time + ' · ' + stationName(place);
-    const transferText = ({from,to,overnight,stationChange,wait,stationTravelTime}) => {
+    const transferText = transfer => {
+      const {from,to,overnight,stationChange,wait,stationTravelTime} = transfer;
       const lines = [];
-      if (overnight) lines.push('Nuit à ' + stationName(from));
+      if (overnight) lines.push('Nuit à ' + (transfer.lodgingCity || stationName(from)));
       if (stationChange) lines.push('Changer de gare · ' + stationName(from) + ' → ' + stationName(to) +
         (stationTravelTime ? ' · Transfert ' + stationTravelTime : ''));
       else if (!overnight) lines.push('Changer à ' + stationName(from));
@@ -1111,20 +1378,42 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       plain.hidden = true;
       body.replaceChildren();
       const lines = [caption.textContent];
+      const nights = [];
       const cuts = row.choices.filter(choice => row.cutKeys.includes(choice.key));
       const parts = ticketsFor(item.legs,cuts);
-      const addNote = (label,price = '') => {
+      const addNote = (label,price = '',includePriceInText = true) => {
         const tr = node('tr','',body);
         tr.className = 'recap-note';
         node('td',label,tr).colSpan = 2;
         node('td',price,tr);
-        lines.push(price ? label + ' · ' + price : label);
+        lines.push(price && includePriceInText ? label + ' · ' + price : label);
+      };
+      const addTransfer = transfer => {
+        const key = transfer.overnight ? lodgingKey(item,transfer) : null;
+        const amount = key ? fareText(storedPrice(key)) : '';
+        addNote(transferText(transfer),amount,false);
+        const lodging = key && notes[key];
+        if (lodging) {
+          const detail = node('tr','',body);
+          detail.className = 'recap-note recap-lodging';
+          const cell = node('td','Hébergement · ',detail);
+          cell.colSpan = 3;
+          const url = noteUrl(lodging);
+          if (url) {
+            const link = node('a',lodging,cell);
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+          } else cell.append(lodging);
+          nights.push('Hébergement · ' + lodging);
+        }
+        if (amount) nights.push('Nuit sur place · ' + (transfer.lodgingCity || stationName(transfer.from)) + ' · ' + amount);
       };
       for (const part of parts) {
         const key = cuts.length ? portionKey(item,part.route) : fullKey(item);
         for (const info of journeySequence(part.route.legs,state.search.day)) {
           if (info.kind === 'transfer') {
-            addNote(transferText(info));
+            addTransfer(row.transfers.get(part.first + info.legIndex - 1) || info);
             continue;
           }
           const from = stopText(info.from,info.departureTime);
@@ -1137,7 +1426,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
         }
         if (part.cut) {
           const transfer = part.cut.connection && row.transfers.get(part.cut.index);
-          addNote(transfer ? transferText(transfer) : 'Billets séparés à ' + stationName(part.cut.station));
+          if (transfer) addTransfer(transfer);
+          else addNote('Billets séparés à ' + stationName(part.cut.station));
         }
       }
       if (cuts.length) {
@@ -1146,7 +1436,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
         const entire = fareText(storedPrice(fullKey(item)));
         if (entire) addNote('Billet entier',entire);
       }
-      plain.textContent = lines.join('\n');
+      plain.textContent = [...lines,...nights].join('\n');
       status.textContent = '';
     }
 
@@ -1313,7 +1603,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     showOpenDetail();
     updatePriceLabels();
     onFilter({visible:visible.length,matched:ordered.length,total:state.entries.length,
-      excluded:state.entries.length - candidates.length,revealed:revealHidden,mode:state.filter,direct:state.direct});
+      excluded:state.entries.length - candidates.length,revealed:revealHidden,mode:state.filter,direct:state.direct,
+      sleeperOnly:state.search.sleeperOnly});
   }
 
   more.addEventListener('click', () => {
@@ -1347,11 +1638,11 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     arrow.setAttribute('aria-hidden','true');
     node('span',arrival,shortcut).className = 'shortcut-arrival';
     const shortcutFare = node('strong','',shortcut);
-    shortcutFare.className = 'shortcut-fare';
+    shortcutFare.className = 'shortcut-fare fare-pill';
     shortcutFare.hidden = true;
     const from = stationName(item.legs[0].from), to = stationName(item.legs.at(-1).to);
     const shortcutLabel = item.times + ' · ' + from + ' → ' + to + ' · ' + item.category + ' · ' +
-      changes + (changes === 1 ? ' correspondance' : ' correspondances');
+      changes + (changes === 1 ? ' correspondance' : ' correspondances') + (item.nightAboard ? ' · Nuit à bord' : '');
     const row = node('tr','',card);
     row.className = 'comparison-summary';
     const voyage = node('td','',row);
@@ -1365,6 +1656,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     const alternativeLabel = node('small',item.alternativeVia ? 'Alternative via ' + item.alternativeVia : 'Alternative',voyage);
     alternativeLabel.className = 'journey-meta';
     alternativeLabel.hidden = !item.alternative;
+    if (item.nightAboard) node('small','Nuit à bord',node('div','',voyage)).className = 'night night-icon';
     if (item.night) node('small','Nuit sur place',node('div','',voyage)).className = 'night night-icon';
     const lowest = node('small','',voyage);
     lowest.className = 'comparison-note';
@@ -1420,9 +1712,28 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     for (const part of journeySequence(item.legs,state.search.day)) {
       if (part.kind === 'transfer') transfers.set(part.legIndex - 1,part);
     }
+    const nights = [...transfers.values()].filter(transfer => transfer.overnight);
+    const stayTotal = nights.length ? node('div','',whole) : null;
+    let stayTotalAmount;
+    if (stayTotal) {
+      stayTotal.className = 'night night-price-summary';
+      stayTotal.hidden = true;
+      node('span',nights.length === 1 ? '+ Nuit' : '+ Nuits',stayTotal);
+      const moon = node('span','',stayTotal);
+      moon.className = 'night-icon';
+      moon.setAttribute('aria-hidden','true');
+      stayTotalAmount = node('strong','',stayTotal);
+    }
     const entry = {card,element:row,shortcut,shortcutLabel,shortcutFare,choose,mapButton,lowest,choices,changes,fastest,summary,whole,wholeFare,total,totalAmount,totalLabel,itinerary,alternativeLabel,
-      choiceByKey:new Map(choices.map(choice => [choice.key,choice])),transfers,openStops:new Set(),cutKeys:restoreCuts(item,choices)};
+      choiceByKey:new Map(choices.map(choice => [choice.key,choice])),transfers,nightPrices:new Map(),stayTotal,stayTotalAmount,
+      openStops:new Set(),cutKeys:restoreCuts(item,choices)};
     entry.refreshRecap = createRecap(tools,item,entry);
+    for (const transfer of nights) {
+      entry.nightPrices.set(transfer.legIndex,createNightPrice(item,transfer,() => {
+        updateStayTotal(entry,fareSummary(item,entry).price);
+        entry.refreshRecap();
+      }));
+    }
     renderTicketPlan(item,entry);
     ticketLayout.observe(card);
     return entry;
@@ -1441,7 +1752,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     rowNodes = state.entries.map(renderCard);
     sortRows();
     applyFilter();
-    updateRecent();
+    updateResearchLists();
   }
 
   function addEntries(entries,notice) {
@@ -1485,9 +1796,9 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     expanded = false;
     revealHidden = false;
     const minimum = saved.search.minTransfer ?? defaultMinimumTransfer;
-    const refreshed = saved.entries.map(item => ({...describeJourney(item.legs,saved.search.day),key:item.key,
-      alternative:item.alternative,alternativeVia:item.alternativeVia,overnightOrigin:item.overnightOrigin}));
-    const eligible = refreshed.filter(item => saved.search.viaStay === 'nuit' || !item.night);
+    const eligible = saved.entries.filter(item => matchesNightPreference(item.legs,saved.search))
+      .map(item => ({...describeJourney(item.legs,saved.search.day),key:item.key,
+        alternative:item.alternative,alternativeVia:item.alternativeVia,overnightOrigin:item.overnightOrigin}));
     const entries = eligible.filter(item => meetsTransferMinimum(item.legs,minimum));
     const selected = Math.max(0,entries.findIndex(item => item.key === saved.entries[saved.selected]?.key));
     const notice = entries.length < eligible.length
@@ -1511,6 +1822,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       if (detailRow.parentElement) closeDetail();
     },
     show(entries, search, filter, direct, notice) {
+      removedSearches.delete(searchIdentity(search));
       expanded = false;
       revealHidden = false;
       state = {entries, search, filter, direct, notice, selected:0,sort:defaultSort};

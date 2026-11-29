@@ -1,4 +1,4 @@
-import {createComparison, upperFirst} from './comparison.js?v=61';
+import {createComparison, upperFirst} from './comparison.js?v=76';
 import {createDatePicker} from './date-picker.js?v=1';
 
 const api = 'https://api.transitous.org/api';
@@ -20,7 +20,7 @@ const placeFields = [el('from'),el('to'),viaField];
 
 const tabControls = 'a, button, input, select, summary, textarea, [tabindex]';
 const tabFields = ':is(#search, .alternative-form) input:not([type=checkbox], [type=radio]), ' +
-  '#date-trigger, #calendar-days button, #stations select, input.fare';
+  '#date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input';
 function restrictTabStops() {
   for (const control of document.querySelectorAll(tabControls)) {
     if (control.getAttribute('tabindex') !== '-1' && !control.matches(tabFields)) control.tabIndex = -1;
@@ -52,10 +52,12 @@ const viaStayField = el('via-stay');
 const viaNightField = el('via-night');
 const viaNextDepartureField = el('via-next-departure');
 const directField = el('direct');
+const sleeperField = el('sleeper-only');
 const defaultMinimumTransfer = Number(minimumTransferField.defaultValue);
 const colors = ['#c00085', '#143db6', '#9b3f00'];
 const rideColor = index => colors[index % colors.length];
 const knownFast = /(?:^|\W)(?:AVE|AVLO|TGV|OUIGO|INOUI|EUROSTAR|ICE|FRECCIAROSSA|ITALO)(?:$|\W)/iu;
+const sleeperProduct = /\b(?:NIGHT[ -]?JET|EURO[ -]?NIGHT|EUROPEAN SLEEPER|INTERCIT[ÉE]S? DE NUIT|INTERCITY NOTTE|CALEDONIAN SLEEPER|NIGHT RIVIERA)\b/iu;
 const roadService = /\b(?:AUTOCAR|BUS|CAR TER|TER CAR)\b/iu;
 const suburbanRailName = /\b(?:RER|TRANSILIEN|SFM|S[ -]?BAHN|S[ -]?TOG|ELIZABETH LINE|LONDON OVERGROUND)\b/iu;
 const metroTramName = /\b(?:U[ -]?BAHN|M[ÉE]TRO|TRAM(?:WAY)?)\b/iu;
@@ -73,6 +75,7 @@ const metroAreaRadiusKm = 40;
 const routeBatchSize = 2;
 const additionalRoutesPerMode = 2;
 const searchTimeout = 10000;
+const journeySearchTimeout = 20000;
 let active;
 let stationSelection;
 let displayedCriteria;
@@ -81,15 +84,20 @@ let mapData;
 let mapDrawing = 0;
 const geometryRequests = new Map();
 
-const comparison = createComparison({node, localDateTime, stationName, stationText, journeySequence, rideColor, sameStation,
+const normalizedName = name => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const distanceKm = (a, b) => 111 * Math.hypot(a.lat - b.lat,
+  (a.lon - b.lon) * Math.cos((a.lat + b.lat) * Math.PI / 360));
+
+const comparison = createComparison({node, localDateTime, stationName, stationText, journeySequence, rideColor, sameStation, normalizedName, distanceKm,
   changesIn:(legs) => changesIn(legs), findAlternatives, findSameDay, alternativePlaces, searchTimeout, ticketTimes,
-  describeJourney,
+  describeJourney, journeyTime, matchesNightPreference, overnightCity,
   matchesMode:(legs,mode) => mode === 'all' || railOnly({legs},searchModes[mode].modes),
   currentDay:(zone) => localDateTime(new Date(),zone).day,
   meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch:restoreSearchForm,
-  onFilter({visible,matched,total,excluded,revealed,mode,direct}) {
+  onFilter({visible,matched,total,excluded,revealed,mode,direct,sleeperOnly}) {
     if (visible === total) {
-      status.textContent = journeyCount(total);
+      status.textContent = !total && sleeperOnly ? 'Aucun train couchettes trouvé pour cette recherche.' : journeyCount(total);
       return;
     }
     const hidden = total - matched;
@@ -160,9 +168,8 @@ dayField.addEventListener('change', () => updateSearchClock());
 timeField.addEventListener('input', () => { manualTime = true; });
 function updateViaStay() {
   viaStayField.disabled = !viaField.value.trim();
-  el('via-stay-control').hidden = viaStayField.disabled;
+  el('via-options').hidden = viaStayField.disabled;
   viaNightField.disabled = viaStayField.disabled;
-  el('via-night-control').hidden = viaNightField.disabled;
   viaNightField.checked = !viaStayField.disabled && viaStayField.value.trim().toLowerCase() === 'nuit';
   viaNextDepartureField.disabled = !viaNightField.checked;
   el('via-next-departure-control').hidden = viaNextDepartureField.disabled;
@@ -188,7 +195,7 @@ function updateSearchNotice() {
   const via = queries[2];
   const stay = viaStayField.value.trim().toLowerCase();
   const parsedStay = /^\d*$/.test(stay) ? Number(stay) : stay;
-  const changed = displayedCriteria && (queries.some((query,index) => query !== upperFirst(displayedCriteria.queries[index])) ||
+  const changed = displayedCriteria && (sleeperField.checked !== Boolean(displayedCriteria.sleeperOnly) || queries.some((query,index) => query !== upperFirst(displayedCriteria.queries[index])) ||
     (displayedCriteria.stations && stationSelection?.selectors.some((select,index) =>
       select && stationId(stationSelection.candidates[index][select.selectedIndex]) !== displayedCriteria.stations[index])) ||
     (via && parsedStay !== (displayedCriteria.viaStay || 0)) ||
@@ -210,12 +217,8 @@ async function request(path, params, signal, offsets) {
   return response.json();
 }
 
-const normalizedName = name => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const location = place => place.lat + ',' + place.lon;
 const validCoordinates = place => Number.isFinite(place.lat) && Number.isFinite(place.lon);
-const distanceKm = (a, b) => 111 * Math.hypot(a.lat - b.lat,
-  (a.lon - b.lon) * Math.cos((a.lat + b.lat) * Math.PI / 360));
 const closeStation = (a, b) => distanceKm(a, b) < .3;
 const anyRail = stop => !stop.modes || stop.modes.some(mode => allRailModes.includes(mode));
 const stationTiles = new Map();
@@ -368,14 +371,60 @@ async function stations(query, signal) {
     const label = normalizedName(hit.name).split(' ');
     return words.every(word => label.includes(word));
   });
-  return stationGroups(matching.length ? matching : hits).slice(0, 6);
+  const groups = stationGroups(matching.length ? matching : hits).slice(0,6);
+  if (!city && groups.length === 1) groups[0].uniqueStationResult = true;
+  return groups;
+}
+
+const cityContainsStation = (city,station) => city?.groups?.some(group => sameStation(group,station));
+const knownCityForStation = (station,criteria) =>
+  criteria.stationOptions?.candidates?.flat().find(city => cityContainsStation(city,station));
+
+const overnightCities = new Map();
+function overnightCity(station,criteria,sellerCity) {
+  if (!validCoordinates(station)) return Promise.resolve(null);
+  const key = station.stopId || station.id || location(station);
+  if (!overnightCities.has(key)) {
+    const pending = resolveOvernightCity(station,knownCityForStation(station,criteria),sellerCity)
+      .catch(() => null).then(city => {
+        if (!city) overnightCities.delete(key);
+        return city;
+      });
+    overnightCities.set(key,pending);
+  }
+  return overnightCities.get(key);
+}
+
+async function resolveOvernightCity(station,city,sellerCity) {
+  const aliases = name => (name || '').split(/\s+(?:-|\/)\s+/u);
+  const placeQuery = {type:'PLACE',numResults:5};
+  const signal = AbortSignal.timeout(searchTimeout);
+  if (!city) {
+    let candidates = sellerCity ? distinctNames([sellerCity.frenchCity || '',sellerCity.city]) : [];
+    if (!candidates.length) {
+      const nearby = await request('/v1/reverse-geocode',{place:location(station),type:'PLACE',numResults:1},signal);
+      candidates = distinctNames(aliases(nearby[0]?.areas?.find(area => area.default)?.name));
+    }
+    for (const text of candidates) {
+      const places = await request('/v1/geocode',{...placeQuery,text,language:'fr'},signal);
+      city = places.find(place => isCity(place) && distanceKm(place,station) <= cityStationRadiusKm &&
+        (!station.country || !place.country || place.country === station.country) &&
+        cityNames(place).flatMap(aliases).some(name => normalizedName(name) === normalizedName(text)));
+      if (city) break;
+    }
+  }
+  if (!city) return null;
+  const [name] = aliases(city.name);
+  const local = await request('/v1/geocode',{...placeQuery,text:name},signal).catch(() => []);
+  const samePlace = local.find(place => place.id && place.id === city.id);
+  const names = distinctNames([name,...cityNames(samePlace || city).flatMap(aliases)]);
+  return {name,display:names.join(' / ')};
 }
 
 const alternativeCities = new Map();
 
 async function alternativeCity(station, criteria, signal) {
-  const belongs = city => city.groups?.some(group => sameStation(group,station));
-  const known = criteria.stationOptions?.candidates?.flat().find(city => city && belongs(city));
+  const known = knownCityForStation(station,criteria);
   if (known) return known;
   if (!validCoordinates(station)) return station;
   const key = stationId(station) || location(station);
@@ -394,7 +443,7 @@ async function alternativeCity(station, criteria, signal) {
         cityNames(place).some(alias => normalizedName(alias) === name));
       if (match) {
         const groups = await stationsInCity(match,signal);
-        if (groups.length > 1 && belongs({groups})) {
+        if (groups.length > 1 && cityContainsStation({groups},station)) {
           const [canonical,...aliases] = cityNames(match);
           const viaQuery = criteria.queries[2];
           const display = viaQuery && cityNames(match).some(alias => normalizedName(alias) === normalizedName(viaQuery))
@@ -533,6 +582,38 @@ function overnightTransfer(before, after) {
   return localDateTime(new Date(before.endTime), zone).day !== localDateTime(new Date(after.startTime), zone).day;
 }
 
+function sleeperService(leg) {
+  if (leg.routeType === 105 || leg.mode === 'NIGHT_RAIL') return true;
+  const names = [leg.displayName,leg.routeShortName,leg.routeLongName];
+  return names.some(name => sleeperProduct.test(name || '')) ||
+    (/\b(?:SNCF|TRENITALIA)\b/iu.test(leg.agencyName || '') &&
+      names.some(name => /^ICN(?:\s|$)/iu.test(name || '')));
+}
+
+function nightAboard(legs) {
+  return legs.some(leg => {
+    if (!sleeperService(leg) || span(leg.startTime,leg.endTime) < 240) return false;
+    const zone = leg.from.tz || leg.to.tz;
+    const departure = localDateTime(new Date(leg.startTime),zone);
+    const arrival = localDateTime(new Date(leg.endTime),zone);
+    return departure.day !== arrival.day || (departure.time <= '02:00' && arrival.time >= '05:00');
+  });
+}
+
+function matchesNightPreference(legs, {viaStay,sleeperOnly}, aboard = nightAboard(legs)) {
+  if (sleeperOnly && !aboard) return false;
+  if (viaStay === 'nuit') return true;
+  if (legs.slice(1).some((leg,index) => overnightTransfer(legs[index],leg))) return false;
+  if (aboard) return true;
+  const first = legs[0], last = legs.at(-1);
+  const zone = first.from.tz || last.to.tz;
+  const departure = localDateTime(new Date(first.startTime),zone);
+  const arrival = localDateTime(new Date(last.endTime),zone);
+  // Garder les arrivées après minuit tout en écartant les enchaînements non identifiés qui occupent la nuit.
+  const nextDay = new Date(Date.parse(departure.day) + 86400000).toISOString().slice(0,10);
+  return arrival.day + 'T' + arrival.time < nextDay + 'T04:00';
+}
+
 function journeySequence(legs, day) {
   const parts = [];
   for (const [index,leg] of legs.entries()) {
@@ -540,8 +621,8 @@ function journeySequence(legs, day) {
     const samePlace = before && sameStation(before.to,leg.from);
     if (before && !leg.interlineWithPreviousLeg) parts.push({...transferDetails(before,leg), kind:'transfer',
       legIndex:index,overnight:overnightTransfer(before,leg)});
-    const category = isHighSpeed(leg) ? 'Grande vitesse' : suburbanRail(leg) ? 'Banlieue' : leg.mode === 'REGIONAL_RAIL' ? 'Régional'
-      : leg.mode === 'NIGHT_RAIL' ? 'Train de nuit' : 'Grandes lignes';
+    const category = sleeperService(leg) ? 'Train couchettes' : isHighSpeed(leg) ? 'Grande vitesse'
+      : suburbanRail(leg) ? 'Banlieue' : leg.mode === 'REGIONAL_RAIL' ? 'Régional' : 'Grandes lignes';
     parts.push({kind:'train', legIndex:index, reference:trainReference(leg), category,
       from:samePlace ? before.to : leg.from, to:leg.to,
       departureTime:journeyTime(leg.startTime,leg.from,day), arrivalTime:journeyTime(leg.endTime,leg.to,day)});
@@ -549,7 +630,7 @@ function journeySequence(legs, day) {
   return parts;
 }
 
-function describeJourney(legs, day) {
+function describeJourney(legs, day, aboard = nightAboard(legs)) {
   const first = legs[0], last = legs.at(-1);
   const durations = [];
   let start = first.startTime;
@@ -565,7 +646,7 @@ function describeJourney(legs, day) {
   return {
     key:journeyKey(legs), legs, minutes, category, durations:durations.map(durationText),
     times:journeyClock(first.startTime,first.from,day) + ' → ' + journeyClock(last.endTime,last.to,day),
-    night:durations.length > 1
+    night:durations.length > 1, nightAboard:aboard
   };
 }
 
@@ -927,7 +1008,7 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,vi
       if (changeVia && (localDateTime(new Date(departureTime),next.from.tz).day !== day ||
           !legs.slice(1).some((leg,index) => isChangeAtVia(leg,legs[index])))) continue;
       const key = journeyKey(legs);
-      if (key !== original) candidates.set(key,legs);
+      if (key !== original && matchesNightPreference(legs,{viaStay:criteria.viaStay})) candidates.set(key,legs);
     }
   }
   const broader = cityFrom !== from || cityTo !== to;
@@ -1002,8 +1083,8 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,vi
     }
     const joined = [...start,...after];
     if (changesIn(joined) > 5 || !meetsTransferMinimum(joined,minimum) || (via && !hasViaStay(joined))) return null;
+    if (!matchesNightPreference(joined,criteria)) return null;
     const journey = describeJourney(joined,criteria.day);
-    if (journey.night && criteria.viaStay !== 'nuit') return null;
     if (changeVia) journey.alternativeVia = changeVia.name;
     return {journey, first:next, last, afterIndex:start.length, keepsSuffix};
   }));
@@ -1117,28 +1198,33 @@ function joinOvernight(first, second, maxTransfers, minimumTransfer) {
 
 async function searchOvernight(from,to,via,day,nextDeparture,params,modes,minimumTransfer,signal,report,onResult) {
   const toVia = 'Recherche jusqu’à ' + via.name + '…';
-  report(toVia);
-  const first = await searchRoutes(from,via,params,modes,minimumTransfer,toVia,signal,report);
-  if (!first) return null;
-  const zone = via.tz || first.results.find(routes => routes.length)?.[0].at(-1).to.tz;
-  const arrivalDay = legs => localDateTime(new Date(legs.at(-1).endTime),zone).day;
-  const arrivals = first.results.map(routes => routes.filter(legs =>
-    sameStation(legs.at(-1).to,via) && arrivalDay(legs) === day));
-  if (!arrivals.some(routes => routes.length)) return {results:arrivals,errors:first.errors};
-  const nextDay = new Date(Date.parse(day) + 86400000).toISOString().slice(0,10);
   const fromVia = 'Recherche au départ de ' + via.name + ' le lendemain…';
-  const departureTime = stationDate(nextDay,nextDeparture,zone);
-  const departuresFor = routes => routes.filter(legs =>
-    sameStation(legs[0].from,via) && localDateTime(new Date(legs[0].startTime),zone).day === nextDay);
-  const join = (routes,index) => joinOvernight(arrivals[index],departuresFor(routes),params.maxTransfers,minimumTransfer);
-  report(fromVia);
-  const second = await searchRoutes(via,to,{...params,time:departureTime},modes,minimumTransfer,fromVia,signal,report,{
-    onResult(routes,index) { onResult?.(join(routes,index)); }
-  });
-  if (!second) return null;
+  const nextDay = new Date(Date.parse(day) + 86400000).toISOString().slice(0,10);
+  report(toVia);
+  // Chaque famille de trains commence son deuxième tronçon dès que le premier est disponible.
+  const searches = await Promise.allSettled(modes.map(async (mode,index) => {
+    const first = await searchRoutes(from,via,params,[mode],minimumTransfer,toVia,signal,report);
+    if (signal.aborted) return null;
+    const candidates = first.results[0];
+    const zone = via.tz || candidates[0]?.at(-1).to.tz;
+    const arrivals = candidates.filter(legs => sameStation(legs.at(-1).to,via) &&
+      localDateTime(new Date(legs.at(-1).endTime),zone).day === day);
+    if (!arrivals.length) return {routes:[],errors:first.errors};
+    const departureTime = stationDate(nextDay,nextDeparture,zone);
+    const join = routes => joinOvernight(arrivals,routes.filter(legs => sameStation(legs[0].from,via) &&
+      localDateTime(new Date(legs[0].startTime),zone).day === nextDay),params.maxTransfers,minimumTransfer);
+    report(fromVia);
+    const second = await searchRoutes(via,to,{...params,time:departureTime},[mode],minimumTransfer,fromVia,signal,report,{
+      onResult(routes) { onResult?.(join(routes),index); }
+    });
+    return second && {routes:join(second.results[0]),errors:[...first.errors,...second.errors]};
+  }));
+  if (signal.aborted) return null;
+  if (searches.every(result => result.status === 'rejected')) throw searches[0].reason;
   return {
-    results:second.results.map(join),
-    errors:[...first.errors,...second.errors]
+    results:searches.map(result => result.value?.routes || []),
+    errors:searches.flatMap((result,index) => result.status === 'rejected'
+      ? [{label:modes[index].label,error:result.reason}] : result.value?.errors || [])
   };
 }
 
@@ -1166,10 +1252,10 @@ async function plan([from,to,via], criteria, signal) {
     for (const legs of groups.flat()) {
       const key = journeyKey(legs);
       if (published.has(key)) continue;
-      const entry = describeJourney(legs,criteria.day);
-      if (entry.night && criteria.viaStay !== 'nuit') continue;
+      const aboard = nightAboard(legs);
+      if (!matchesNightPreference(legs,criteria,aboard)) continue;
       published.add(key);
-      entries.push(entry);
+      entries.push(describeJourney(legs,criteria.day,aboard));
     }
     const nextNotice = skipped.size ? 'Résultats partiels pour ' + [...skipped].join(', ') + '.' : '';
     if (shown) {
@@ -1210,6 +1296,36 @@ async function plan([from,to,via], criteria, signal) {
       };
     }
     const selected = searchModes[selectedRailMode()];
+    if (criteria.sleeperOnly && !overnight) {
+      const label = 'Recherche des trains couchettes…';
+      const nextDay = new Date(Date.parse(criteria.day) + 86400000).toISOString().slice(0,10);
+      const midnight = Date.parse(stationDate(nextDay,'00:00',from.tz));
+      if (cutoff >= midnight) {
+        publish([],[],true);
+        return;
+      }
+      const evening = ['16:00','20:00'].map(time => Date.parse(stationDate(criteria.day,time,from.tz)));
+      const points = [cutoff,...evening.filter(time => time > cutoff),midnight];
+      const options = {departureBefore:midnight,onResult:displayDuringSearch(label)};
+      const routeQuery = (start,end) => ({...params,time:new Date(start).toISOString(),
+        maxTransfers:directField.checked ? 0 : params.maxTransfers,
+        searchWindow:Math.ceil((end - start) / 1000),numItineraries:1});
+      report(label);
+      const searches = points.slice(0,-1).map((time,index) =>
+        search(routeQuery(time,points[index + 1]),[selected],label,options));
+      if (selected === searchModes.all) {
+        searches.push(search(routeQuery(Math.max(cutoff,evening[0]),midnight),[searchModes.classic],label,options));
+      }
+      if (selected.modes.includes('NIGHT_RAIL')) {
+        const sleeperMode = {label:'les trains identifiés comme trains de nuit',modes:['NIGHT_RAIL']};
+        searches.push(search(routeQuery(cutoff,midnight),[sleeperMode],label,options));
+      }
+      const results = await Promise.all(searches);
+      if (signal.aborted) return;
+      if (results.length && results.every(result => result.failed) && !shown) throw results[0].failed;
+      publish(results.flatMap(result => result.results),results.flatMap(result => result.errors),true);
+      return;
+    }
     const initialModes = [selected,...Object.values(searchModes).filter(mode => mode !== selected)];
     const directSearches = [];
     if (directField.checked && !overnight) {
@@ -1298,13 +1414,14 @@ form.addEventListener('submit', async event => {
   const deadline = setTimeout(() => {
     if (signal.aborted) return;
     controller.abort();
+    const seconds = journeySearchTimeout / 1000;
     if (displayedCriteria) {
-      extraStatus.textContent = 'Recherche arrêtée après 10 secondes · Résultats partiels';
+      extraStatus.textContent = 'Recherche arrêtée après ' + seconds + ' secondes · Résultats partiels';
       extraStatus.hidden = false;
     } else {
-      status.textContent = 'Aucun voyage reçu dans la limite de 10 secondes.';
+      status.textContent = 'Aucun voyage reçu dans la limite de ' + seconds + ' secondes.';
     }
-  },searchTimeout);
+  },journeySearchTimeout);
   try {
     if (!stationSelection || queries.some((query, i) => query !== stationSelection.queries[i])) {
       el('stations').hidden = true;
@@ -1322,7 +1439,7 @@ form.addEventListener('submit', async event => {
     departureZone = places[0].tz;
     const now = new Date();
     const current = updateSearchClock(now);
-    const criteria = {day:dayField.value, time:timeField.value, queries, minTransfer, viaStay,
+    const criteria = {day:dayField.value, time:timeField.value, queries, minTransfer, viaStay, sleeperOnly:sleeperField.checked,
       viaNextDeparture:viaStay === 'nuit' ? viaNextDepartureField.value : null,
       viaName:places[2]?.name,
       stations:places.map(stationId),stationOptions:{candidates,selected},
@@ -1505,6 +1622,7 @@ function restoreSearchForm(previousComparison) {
   timeField.value = previousComparison.time;
   manualTime = true;
   directField.checked = previousComparison.direct;
+  sleeperField.checked = Boolean(previousComparison.sleeperOnly);
   minimumTransferField.value = previousComparison.minTransfer ?? defaultMinimumTransfer;
   viaStayField.value = previousComparison.viaStay || '';
   viaNextDepartureField.value = previousComparison.viaNextDeparture || viaNextDepartureField.defaultValue;

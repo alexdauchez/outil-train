@@ -2,8 +2,10 @@ const storeName = 'recherches';
 
 export function searchIdentity(search) {
   const queries = search.queries.map(query => query.trim().toLocaleLowerCase('fr'));
-  return JSON.stringify([queries,search.day,search.time,search.stations || [],search.minTransfer ?? 5,
-    search.viaStay || 0,search.viaNextDeparture || '',search.viaName || '']);
+  const criteria = [queries,search.day,search.time,search.stations || [],search.minTransfer ?? 5,
+    search.viaStay || 0,search.viaNextDeparture || '',search.viaName || ''];
+  if (search.sleeperOnly) criteria.push(true);
+  return JSON.stringify(criteria);
 }
 
 export function openResearchHistory() {
