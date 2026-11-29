@@ -157,7 +157,7 @@ function proposedCuts(legs, choices) {
   return candidates.slice(0,size).map(({choice}) => choice.key);
 }
 
-const defaultSort = {key:'duration',descending:false};
+const defaultSort = {key:'departure',descending:false};
 const visibleLimit = 10;
 const recentLimit = 3;
 
@@ -189,11 +189,15 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   const table = document.getElementById('comparison-table');
   const fixedHeader = document.getElementById('comparison-header');
   const shortcuts = document.getElementById('journey-shortcuts');
+  const shortcutStrip = shortcuts.parentElement;
+  const shortcutTrack = shortcuts.querySelector('.journey-shortcut-track');
+  const shortcutLeft = shortcutStrip.querySelector('.journey-shortcut-scroll-left');
+  const shortcutRight = shortcutStrip.querySelector('.journey-shortcut-scroll-right');
   const relation = document.getElementById('comparison-relation');
   const date = document.getElementById('comparison-date');
   const message = document.getElementById('comparison-message');
   const more = document.getElementById('comparison-more');
-  const headers = [...panel.querySelectorAll('[data-sort]')];
+  const sortButtons = [...fixedHeader.querySelectorAll('[data-sort]')];
   const detailRow = document.createElement('tr');
   detailRow.className = 'comparison-detail-row';
   const detailCell = node('td','',detailRow);
@@ -215,6 +219,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   let orderedIndexes = [];
   let expanded = false;
   let revealHidden = false;
+  const keptVisible = new Set();
   let historyWork = openResearchHistory().then(async database => {
     for (const record of await readResearchHistory(database)) {
       const entries = record.id.startsWith('recent:') ? recentEntries : historyEntries;
@@ -230,6 +235,12 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   new ResizeObserver(() => {
     panel.style.setProperty('--comparison-header-height',fixedHeader.offsetHeight + 'px');
   }).observe(fixedHeader);
+  const shortcutLayout = new ResizeObserver(updateShortcutLayout);
+  shortcutLayout.observe(shortcutStrip);
+  shortcutLayout.observe(shortcutTrack);
+  shortcuts.addEventListener('scroll',updateShortcutEdges,{passive:true});
+  shortcutLeft.addEventListener('click',() => scrollShortcuts(-1));
+  shortcutRight.addEventListener('click',() => scrollShortcuts(1));
   const ticketLayout = new ResizeObserver(entries => entries.forEach(({target}) => alignTicketPrices(target)));
 
   function announce(value) {
@@ -776,22 +787,57 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     return link;
   }
 
+  function scrollShortcuts(direction) {
+    const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    shortcuts.scrollBy({left:direction * shortcuts.clientWidth * .8,behavior});
+  }
+
+  function updateShortcutLayout() {
+    const hasOverflow = shortcutTrack.offsetWidth > shortcutStrip.clientWidth;
+    shortcutStrip.toggleAttribute('data-scrollable',hasOverflow);
+    updateShortcutEdges();
+  }
+
+  function updateShortcutEdges() {
+    const {scrollLeft,scrollWidth,clientWidth} = shortcuts;
+    const overflow = scrollWidth - clientWidth;
+    const showLeft = overflow > 1 && scrollLeft > 1;
+    const showRight = overflow > 1 && overflow - scrollLeft > 1;
+    shortcutLeft.hidden = !showLeft;
+    shortcutRight.hidden = !showRight;
+    let fadeLeft = 0;
+    let fadeRight = 0;
+    if (showLeft || showRight) {
+      const viewport = shortcuts.getBoundingClientRect();
+      for (const card of shortcutTrack.children) {
+        const {left,right} = card.getBoundingClientRect();
+        if (left >= viewport.right) break;
+        if (showLeft && left < viewport.left && right > viewport.left) fadeLeft = right - viewport.left;
+        if (showRight && left < viewport.right && right > viewport.right) fadeRight = viewport.right - left;
+      }
+    }
+    shortcuts.style.setProperty('--shortcut-fade-left',fadeLeft + 'px');
+    shortcuts.style.setProperty('--shortcut-fade-right',fadeRight + 'px');
+  }
+
   function updateShortcuts() {
     const links = orderedIndexes.filter(index => !rowNodes[index].card.hidden).map(index => rowNodes[index].shortcut);
-    shortcuts.hidden = !links.length;
-    if (shortcuts.children.length === links.length && links.every((link,index) => shortcuts.children[index] === link)) return;
+    shortcutStrip.hidden = !links.length;
+    const {children} = shortcutTrack;
+    if (children.length === links.length && links.every((link,index) => children[index] === link)) return;
     const focused = document.activeElement;
     const left = shortcuts.scrollLeft;
-    shortcuts.replaceChildren(...links);
+    shortcutTrack.replaceChildren(...links);
     if (links.includes(focused)) focused.focus({preventScroll:true});
     shortcuts.scrollLeft = left;
+    updateShortcutLayout();
   }
 
   function sortRows(newCards) {
-    const {key, descending} = state.sort || {};
+    const {key, descending} = state.sort || defaultSort;
     const order = state.entries.map((item,index) => {
       let value;
-      if (!key || key === 'departure') value = Date.parse(item.legs[0].startTime);
+      if (key === 'departure') value = Date.parse(item.legs[0].startTime);
       if (key === 'duration') value = item.minutes;
       if (key === 'changes') value = rowNodes[index].changes;
       if (key === 'trainline') value = linePrice(item,index);
@@ -809,19 +855,20 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       if (!newCards || newCards.has(card)) table.insertBefore(card,next);
       next = card;
     }
-    for (const column of table.tHead.rows[0].cells) column.removeAttribute('aria-sort');
-    for (const header of headers) {
-      const active = header.dataset.sort === key;
-      header.setAttribute('aria-pressed',active);
-      if (active) header.closest('th').setAttribute('aria-sort',descending ? 'descending' : 'ascending');
-      header.querySelector('span').textContent = active && descending ? '▼' : '▲';
+    for (const button of sortButtons) {
+      const active = button.dataset.sort === key;
+      button.setAttribute('aria-pressed',active);
+      if (active) button.setAttribute('aria-description',descending ? 'Ordre décroissant' : 'Ordre croissant');
+      else button.removeAttribute('aria-description');
+      button.querySelector('span').textContent = active && descending ? '▼' : '▲';
     }
   }
 
-  for (const header of headers) header.addEventListener('click', () => {
+  for (const button of sortButtons) button.addEventListener('click', () => {
     if (!state) return;
-    const key = header.dataset.sort;
-    state.sort = {key, descending:state.sort?.key === key && !state.sort.descending};
+    const key = button.dataset.sort;
+    const currentSort = state.sort || defaultSort;
+    state.sort = {key, descending:currentSort.key === key && !currentSort.descending};
     sortRows();
     applyFilter();
     if (state.entries.length) save(storageKey,state);
@@ -861,10 +908,12 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
           : 'Total · ' + row.tickets.length + ' billets';
       }
       row.lowest.textContent = lowest !== null && price === lowest ? 'Moins cher parmi les prix affichés' : '';
-      const formatted = price === null ? '' : shortcutPriceFormat.format(price / 100);
-      row.shortcutFare.hidden = price === null;
-      row.shortcutFare.textContent = formatted;
-      row.shortcut.setAttribute('aria-label',row.shortcutLabel + (formatted ? ' · Tarif ' + formatted : ''));
+      const amount = price ?? (count ? sum : null);
+      const formatted = amount === null ? '' : shortcutPriceFormat.format(amount / 100);
+      const partial = price === null && count > 0;
+      row.shortcutFare.hidden = amount === null;
+      row.shortcutFare.textContent = partial ? '(' + formatted + ')' : formatted;
+      row.shortcut.setAttribute('aria-label',row.shortcutLabel + (formatted ? ' · ' + (partial ? 'Tarif partiel ' : 'Tarif ') + formatted : ''));
       row.refreshRecap();
     }
   }
@@ -1572,7 +1621,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     }
     const matching = new Set(candidates.filter(index => {
       const item = state.entries[index], row = rowNodes[index];
-      if (item.alternative || storedPrice(fullKey(item)) !== null || pricedTickets(row).length || hasNotes(item,row)) return true;
+      if (keptVisible.has(index) || item.alternative || storedPrice(fullKey(item)) !== null ||
+          pricedTickets(row).length || hasNotes(item,row)) return true;
       const first = item.legs[0], last = item.legs.at(-1);
       return !candidates.some(other => {
         const alternative = state.entries[other], start = alternative.legs[0];
@@ -1585,7 +1635,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     }));
     const ordered = orderedIndexes.filter(index => matching.has(index));
     const firstResults = ordered.filter((index,position) => position < visibleLimit || state.entries[index].alternative ||
-      hasNotes(state.entries[index],rowNodes[index]));
+      keptVisible.has(index) || hasNotes(state.entries[index],rowNodes[index]));
     const visible = expanded ? ordered : firstResults;
     const visibleSet = new Set(visible);
     rowNodes.forEach((row,index) => { row.card.hidden = !visibleSet.has(index) && (!revealHidden || matching.has(index)); });
@@ -1741,6 +1791,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   }
 
   function render() {
+    keptVisible.clear();
     panel.hidden = false;
     closeDetail();
     for (const body of [...table.tBodies]) {
@@ -1755,7 +1806,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     updateResearchLists();
   }
 
-  function addEntries(entries,notice) {
+  function addEntries(entries,notice,keepVisible = false) {
+    const previousCount = rowNodes.length;
     state.notice = notice;
     announce(notice);
     const keys = new Map(state.entries.map((item,index) => [item.key,index]));
@@ -1785,10 +1837,17 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       rowNodes.push(row);
       newCards.add(row.card);
     }
+    if (keepVisible) {
+      if (!newCards.size) return 0;
+      rowNodes.forEach(({card},index) => {
+        if (index >= previousCount || !card.hidden) keptVisible.add(index);
+      });
+    }
     sortRows(newCards);
     applyFilter();
     updateTitle();
     if (state.entries.length) save(storageKey,state);
+    return newCards.size;
   }
 
   function restoreSnapshot(saved) {
@@ -1807,7 +1866,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     const filter = ['regional','classic'].includes(saved.filter) ? saved.filter : 'all';
     const direct = Boolean(saved.direct ?? saved.search.direct);
     state = {...saved,entries,selected,filter,direct,notice};
-    if (state.sort && !headers.some(header => header.dataset.sort === state.sort.key)) delete state.sort;
+    if (state.sort && !sortButtons.some(button => button.dataset.sort === state.sort.key)) delete state.sort;
     render();
     return {...state.search,mode:filter,direct,departureZone:entries[0]?.legs[0]?.from.tz};
   }
@@ -1830,6 +1889,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       if (entries.length) save(storageKey,state);
     },
     add:addEntries,
+    addDirects:entries => addEntries(entries,state.notice,true),
     filter(mode,direct) {
       if (panel.hidden || (state.filter === mode && state.direct === direct)) return;
       state.filter = mode;

@@ -1,4 +1,4 @@
-import {createComparison, upperFirst} from './comparison.js?v=76';
+import {createComparison, upperFirst} from './comparison.js?v=80';
 import {createDatePicker} from './date-picker.js?v=1';
 
 const api = 'https://api.transitous.org/api';
@@ -11,6 +11,9 @@ hiddenJourneysButton.type = 'button';
 hiddenJourneysButton.className = 'hidden-journeys-toggle';
 hiddenJourneysButton.setAttribute('aria-controls','comparison-table');
 const extraStatus = el('search-more');
+const directAction = el('direct-action');
+const addDirectsButton = el('add-directs');
+const directStatus = el('direct-status');
 const restoreStationsButton = el('restore-stations');
 const journeyPanel = el('journey');
 const dayField = el('day');
@@ -79,6 +82,7 @@ const journeySearchTimeout = 20000;
 let active;
 let stationSelection;
 let displayedCriteria;
+let directAddition;
 let map;
 let mapData;
 let mapDrawing = 0;
@@ -1228,6 +1232,126 @@ async function searchOvernight(from,to,via,day,nextDeparture,params,modes,minimu
   };
 }
 
+function railSearchQuery(criteria,from,via) {
+  const requested = Date.parse(stationDate(criteria.day,criteria.time,from.tz));
+  const cutoff = Math.max(requested,criteria.earliest ?? -Infinity);
+  const params = {
+    radius:350,language:'fr',time:new Date(cutoff).toISOString(),detailedLegs:false,maxTransfers:5
+  };
+  if (via) {
+    params.via = via.stopId || via.id;
+    if (criteria.viaStay > 0) params.viaMinimumStay = criteria.viaStay;
+  }
+  return params;
+}
+
+async function searchDirectTrains([from,to,via],criteria,signal,report,onResult) {
+  const params = railSearchQuery(criteria,from,via);
+  const nextDay = new Date(Date.parse(criteria.day) + 86400000).toISOString().slice(0,10);
+  const departureBefore = Date.parse(stationDate(nextDay,'00:00',from.tz));
+  const searchWindow = Math.ceil((departureBefore - Date.parse(params.time)) / 1000);
+  if (searchWindow <= 0) return false;
+
+  const label = 'Recherche des trains directs…';
+  const query = {...params,maxTransfers:0,searchWindow,numItineraries:1};
+  const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
+  async function search(options) {
+    try {
+      const response = await searchRoutes(from,to,query,[searchModes.all],minimum,label,signal,report,
+        {departureBefore,onResult,...options});
+      return Boolean(response?.errors.length);
+    } catch {
+      return true;
+    }
+  }
+  const searches = [];
+  const branches = via ? [] : directStationPairs(from,to,searchModes.all);
+  if (branches.length) {
+    const priority = search({branches,progressUnit:'paires de gares'});
+    searches.push(priority);
+    // Laisser les paires les plus prometteuses répondre en premier.
+    let wait;
+    await Promise.race([priority,new Promise(resolve => { wait = setTimeout(resolve,2500); })]);
+    clearTimeout(wait);
+    if (signal.aborted) return true;
+  }
+  searches.push(search({exploreByStation:true,stationDeparture:true,stationArrival:true}));
+  return (await Promise.all(searches)).some(Boolean);
+}
+
+function resetDirectAddition(criteria) {
+  directAddition?.abort();
+  directAddition = null;
+  addDirectsButton.disabled = false;
+  directStatus.textContent = '';
+  directAction.hidden = !criteria || criteria.viaStay === 'nuit';
+}
+
+function showSearchResults(entries,criteria,notice) {
+  displayedCriteria = criteria;
+  updateSearchNotice();
+  comparison.show(entries,criteria,selectedRailMode(),directField.checked,notice);
+  resetDirectAddition(criteria);
+}
+
+addDirectsButton.addEventListener('click',async () => {
+  const criteria = displayedCriteria;
+  if (!criteria || directAction.hidden || directAddition) return;
+  const controller = new AbortController();
+  directAddition = controller;
+  const {signal} = controller;
+  const deadline = setTimeout(() => controller.abort(),journeySearchTimeout);
+  addDirectsButton.disabled = true;
+  let added = 0;
+  let found = false;
+  const report = message => {
+    if (!signal.aborted && directAddition === controller) directStatus.textContent = message;
+  };
+  report('Recherche des trains directs…');
+  try {
+    const options = criteria.stationOptions;
+    const places = options
+      ? options.candidates.map((list,index) => list[options.selected[index] ?? 0])
+      : (await lookupStationChoices(criteria.queries,signal)).map((list,index) =>
+        criteria.stations?.[index] ? list.find(place => stationId(place) === criteria.stations[index]) : list[0]);
+    if (signal.aborted) return;
+    if (!places[0] || !places[1] || (criteria.queries[2] && !places[2])) {
+      report('Impossible de retrouver les gares de cette recherche.');
+      return;
+    }
+    const partial = await searchDirectTrains(places,criteria,signal,report,routes => {
+      if (signal.aborted || directAddition !== controller) return;
+      const entries = routes.filter(legs => matchesNightPreference(legs,criteria))
+        .map(legs => describeJourney(legs,criteria.day));
+      if (!entries.length) return;
+      found = true;
+      const newCount = comparison.addDirects(entries);
+      if (!newCount) return;
+      added += newCount;
+      comparison.remember();
+      comparison.rememberRecent();
+    });
+    const count = added + (added === 1 ? ' train direct ajouté' : ' trains directs ajoutés');
+    if (added) report(count + (partial ? ' · Résultats partiels' : ''));
+    else if (partial) report('Recherche des directs incomplète. Réessayer.');
+    else if (found) report('Les directs trouvés figurent déjà dans les résultats.');
+    else report('Aucun train direct trouvé pour cette recherche.');
+  } catch {
+    report('Recherche des directs indisponible. Réessayer.');
+  } finally {
+    clearTimeout(deadline);
+    if (directAddition === controller) {
+      if (signal.aborted) {
+        const seconds = journeySearchTimeout / 1000;
+        directStatus.textContent = 'Recherche des directs arrêtée après ' + seconds + ' secondes' +
+          (added ? ' · ' + added + (added === 1 ? ' train direct ajouté' : ' trains directs ajoutés') : '.');
+      }
+      directAddition = null;
+      addDirectsButton.disabled = false;
+    }
+  }
+});
+
 async function plan([from,to,via], criteria, signal) {
   const loading = 'Recherche des trains…';
   const supplement = 'Recherche de trajets régionaux et classiques…';
@@ -1261,25 +1385,16 @@ async function plan([from,to,via], criteria, signal) {
     if (shown) {
       if (entries.length || notice !== nextNotice) comparison.add(entries,nextNotice);
     } else if (entries.length || finish) {
-      displayedCriteria = criteria;
-      updateSearchNotice();
-      comparison.show(entries,criteria,selectedRailMode(),directField.checked,nextNotice);
+      showSearchResults(entries,criteria,nextNotice);
       shown = true;
     }
     notice = nextNotice;
   }
   try {
-    const requested = Date.parse(stationDate(criteria.day,criteria.time,from.tz));
-    const cutoff = Math.max(requested,criteria.earliest ?? -Infinity);
     const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
     const overnight = via && criteria.viaStay === 'nuit';
-    const params = {
-      radius:350,language:'fr',time:new Date(cutoff).toISOString(),detailedLegs:false,maxTransfers:5
-    };
-    if (via && !overnight) {
-      params.via = via.stopId || via.id;
-      if (criteria.viaStay > 0) params.viaMinimumStay = criteria.viaStay;
-    }
+    const params = railSearchQuery(criteria,from,overnight ? null : via);
+    const cutoff = Date.parse(params.time);
     async function search(query,modes,label,options) {
       try {
         return overnight
@@ -1308,7 +1423,6 @@ async function plan([from,to,via], criteria, signal) {
       const points = [cutoff,...evening.filter(time => time > cutoff),midnight];
       const options = {departureBefore:midnight,onResult:displayDuringSearch(label)};
       const routeQuery = (start,end) => ({...params,time:new Date(start).toISOString(),
-        maxTransfers:directField.checked ? 0 : params.maxTransfers,
         searchWindow:Math.ceil((end - start) / 1000),numItineraries:1});
       report(label);
       const searches = points.slice(0,-1).map((time,index) =>
@@ -1327,32 +1441,6 @@ async function plan([from,to,via], criteria, signal) {
       return;
     }
     const initialModes = [selected,...Object.values(searchModes).filter(mode => mode !== selected)];
-    const directSearches = [];
-    if (directField.checked && !overnight) {
-      const nextDay = new Date(Date.parse(criteria.day) + 86400000).toISOString().slice(0,10);
-      const departureBefore = Date.parse(stationDate(nextDay,'00:00',from.tz));
-      const searchWindow = Math.ceil((departureBefore - cutoff) / 1000);
-      if (searchWindow > 0) {
-        const query = {...params,maxTransfers:0,searchWindow,numItineraries:1};
-        const label = 'Recherche des trains directs…';
-        const options = {departureBefore,onResult:routes => publish([routes])};
-        if (!via) {
-          const branches = directStationPairs(from,to,selected);
-          if (branches.length) {
-            const direct = search(query,[selected],label,{...options,branches,progressUnit:'paires de gares'});
-            directSearches.push(direct);
-            let wait;
-            // Donner un temps d’avance aux directs sans interrompre les réponses plus lentes.
-            await Promise.race([direct,new Promise(resolve => { wait = setTimeout(resolve,2500); })]);
-            clearTimeout(wait);
-            if (signal.aborted) return;
-          }
-        }
-        directSearches.push(search(query,[selected],label,{
-          ...options,exploreByStation:true,stationDeparture:true,stationArrival:true
-        }));
-      }
-    }
     const initial = await search(params,initialModes,loading,{onResult:displayDuringSearch(overnight
       ? 'Recherche au départ de ' + via.name + ' le lendemain…' : loading)});
     if (!initial || signal.aborted) return;
@@ -1362,13 +1450,6 @@ async function plan([from,to,via], criteria, signal) {
       return;
     }
     publish(initial.results,initial.errors);
-    if (directSearches.length) {
-      const directs = (await Promise.all(directSearches)).filter(Boolean);
-      if (signal.aborted) return;
-      if (initial.failed && directs.every(result => result.failed) && !shown) throw initial.failed;
-      publish(directs.flatMap(result => result.results),directs.flatMap(result => result.errors),true);
-      return;
-    }
     report(supplement);
     const query = {...params,noCompulsoryReservation:true};
     const modes = [searchModes.classic,searchModes.regional];
@@ -1403,6 +1484,7 @@ form.addEventListener('submit', async event => {
   const controller = new AbortController();
   active = controller;
   const {signal} = controller;
+  resetDirectAddition();
   comparison.hide();
   restoreStationsButton.hidden = true;
   el('journey').hidden = true;
@@ -1446,6 +1528,11 @@ form.addEventListener('submit', async event => {
       earliest:dayField.value === current.day ? now.getTime() : null};
     await plan(places,criteria,signal);
     if (controller === active) {
+      if (!displayedCriteria) {
+        const message = status.textContent;
+        showSearchResults([],criteria,'');
+        status.textContent = message;
+      }
       comparison.remember();
       comparison.rememberRecent();
     }
@@ -1628,6 +1715,7 @@ function restoreSearchForm(previousComparison) {
   viaNextDepartureField.value = previousComparison.viaNextDeparture || viaNextDepartureField.defaultValue;
   updateViaStay();
   displayedCriteria = previousComparison;
+  resetDirectAddition(previousComparison);
   const options = previousComparison.stationOptions;
   if (Array.isArray(options?.candidates) && options.candidates.length === 3 &&
       options.candidates.every(list => Array.isArray(list) && list.length)) {

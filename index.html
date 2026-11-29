@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=90">
+<link rel="stylesheet" href="style.css?v=97">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=94"></script>
+<script type="module" src="app.js?v=98"></script>
 </head>
 <body>
 <header>
@@ -89,26 +89,32 @@
 <p id="status" role="status"></p>
 <p id="search-more" role="status" hidden></p>
 <section id="comparison" aria-label="Comparaison des voyages" hidden>
+  <div id="direct-action" hidden>
+    <button id="add-directs" type="button" aria-controls="comparison-table">Ajouter les directs</button>
+    <span id="direct-status" role="status"></span>
+  </div>
   <div id="comparison-header">
     <h2 id="comparison-title">
       <span id="comparison-relation"></span>
       <span id="comparison-date"></span>
     </h2>
-    <nav id="journey-shortcuts" aria-label="Accéder aux horaires des voyages" hidden></nav>
+    <div class="journey-shortcut-strip" hidden>
+      <button type="button" class="journey-shortcut-scroll-left" aria-label="Défiler vers la gauche" aria-controls="journey-shortcuts" hidden></button>
+      <nav id="journey-shortcuts" aria-label="Accéder aux horaires des voyages">
+        <div class="journey-shortcut-track"></div>
+      </nav>
+      <button type="button" class="journey-shortcut-scroll-right" aria-label="Défiler vers la droite" aria-controls="journey-shortcuts" hidden></button>
+    </div>
+    <div class="comparison-sorts" role="group" aria-label="Trier les voyages" aria-controls="comparison-table journey-shortcuts">
+      <button type="button" class="comparison-sort" data-sort="departure">Voyage <span aria-hidden="true">▲</span></button>
+      <button type="button" class="comparison-sort" data-sort="duration">Durée <span aria-hidden="true">▲</span></button>
+      <button type="button" class="comparison-sort" data-sort="changes" aria-label="Correspondances">Corresp. <span aria-hidden="true">▲</span></button>
+      <button type="button" class="comparison-sort" data-sort="trainline">Tarif <span aria-hidden="true">▲</span></button>
+    </div>
   </div>
   <button id="comparison-more" type="button" aria-controls="comparison-table" hidden></button>
   <table id="comparison-table">
     <colgroup><col><col class="fare-track"></colgroup>
-    <thead><tr>
-      <th colspan="2">
-        <div class="comparison-sorts" role="group" aria-label="Trier les voyages">
-          <button type="button" class="comparison-sort" data-sort="departure">Voyage <span aria-hidden="true">▲</span></button>
-          <button type="button" class="comparison-sort" data-sort="duration">Durée <span aria-hidden="true">▲</span></button>
-          <button type="button" class="comparison-sort" data-sort="changes" aria-label="Correspondances">Corresp. <span aria-hidden="true">▲</span></button>
-          <button type="button" class="comparison-sort" data-sort="trainline">Tarif <span aria-hidden="true">▲</span></button>
-        </div>
-      </th>
-    </tr></thead>
   </table>
   <p id="comparison-message" role="status" hidden></p>
 </section>
