@@ -1,4 +1,4 @@
-import {createComparison, upperFirst} from './comparison.js?v=80';
+import {createComparison, upperFirst} from './comparison.js?v=81';
 import {createDatePicker} from './date-picker.js?v=1';
 
 const api = 'https://api.transitous.org/api';
@@ -79,6 +79,9 @@ const routeBatchSize = 2;
 const additionalRoutesPerMode = 2;
 const searchTimeout = 10000;
 const journeySearchTimeout = 20000;
+const retryingSearchTimeout = 45000;
+const routeAttemptTimeout = 12000;
+const routeRetryDelay = 5000;
 let active;
 let stationSelection;
 let displayedCriteria;
@@ -217,8 +220,36 @@ async function request(path, params, signal, offsets) {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(offsets), signal
   } : {signal};
   const response = await fetch(api + path + '?' + new URLSearchParams(params), options);
-  if (!response.ok) throw new Error('Transitous · HTTP ' + response.status);
+  if (!response.ok) {
+    const error = new Error('Transitous · HTTP ' + response.status);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
+}
+
+async function requestPlan(params,signal,offsets,onRetry) {
+  if (!onRetry) return request('/v6/plan',params,signal,offsets);
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const attemptSignal = AbortSignal.any([signal,AbortSignal.timeout(routeAttemptTimeout)]);
+      return await request('/v6/plan',params,attemptSignal,offsets);
+    } catch (error) {
+      const retryable = error.name === 'TimeoutError' || error instanceof TypeError || [500,502,503,504].includes(error.status);
+      if (signal.aborted || attempt === 2 || !retryable) throw error;
+      onRetry();
+      await new Promise(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort',done);
+          resolve();
+        };
+        const timer = setTimeout(done,routeRetryDelay);
+        signal.addEventListener('abort',done,{once:true});
+      });
+    }
+  }
 }
 
 const location = place => place.lat + ',' + place.lon;
@@ -530,6 +561,8 @@ function trainReference(leg) {
   return 'TER · ' + label;
 }
 const trainLegs = itinerary => itinerary.legs.filter(leg => leg.mode !== 'WALK' && Boolean(leg.tripId));
+const stopsOnLeg = leg => [leg.from,...(leg.intermediateStops || []),leg.to];
+const servesVia = (legs,matches) => legs.some(leg => stopsOnLeg(leg).some(stop => !stop.cancelled && matches(stop)));
 const isHighSpeed = leg => leg.mode === 'HIGHSPEED_RAIL' || knownFast.test(trainName(leg));
 const span = (a,b) => Math.round((Date.parse(b)-Date.parse(a))/60000);
 const durationText = minutes => minutes < 60 ? `${minutes}\u00a0min.` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`;
@@ -670,14 +703,16 @@ function metroOrTram(leg) {
     ([400,403,404].includes(type) && !suburbanRail(leg)) || metroTramName.test(trainName(leg));
 }
 
+const isRailLeg = leg => leg.tripId && allRailModes.includes(leg.mode) && !metroOrTram(leg) &&
+  !roadService.test([leg.displayName,leg.routeShortName].join(' '));
+
 function railOnly(itinerary, modes) {
   const legs = trainLegs(itinerary);
   if (!legs.length) return false;
   const allowHighSpeed = modes.includes('HIGHSPEED_RAIL');
   return itinerary.legs.every(leg => {
     if (leg.mode === 'WALK') return true;
-    return leg.tripId && !leg.cancelled && modes.includes(leg.mode) && !metroOrTram(leg) &&
-      !roadService.test([leg.displayName, leg.routeShortName].join(' ')) && (allowHighSpeed || !knownFast.test(trainName(leg)));
+    return isRailLeg(leg) && !leg.cancelled && modes.includes(leg.mode) && (allowHighSpeed || !knownFast.test(trainName(leg)));
   });
 }
 
@@ -763,7 +798,7 @@ async function viaStations(query,signal) {
 }
 
 function lookupStationChoices(queries,signal) {
-  return Promise.all(queries.map((query,index) => index === 2 ? viaStations(query,signal) : stations(query,signal)));
+  return Promise.all(queries.map(query => query ? stations(query,signal) : [null]));
 }
 
 restoreStationsButton.addEventListener('click',async () => {
@@ -790,9 +825,24 @@ restoreStationsButton.addEventListener('click',async () => {
 
 function routingStops(groups) {
   if (!groups) return [];
-  const stops = groups.flatMap(group => group.stops);
+  const stops = groups.flatMap(group => group.stops || [group]);
   return [...new Set(stops.map(stop => stop.stopId).filter(Boolean))]
     .map(stopId => ({stopId, duration:0}));
+}
+
+function stationPairBranches(from,to) {
+  const origins = from.groups || [from];
+  const destinations = to.groups || [to];
+  return origins.flatMap((origin,i) => destinations.map((destination,j) => ({
+    from:origin, to:destination, fromIndex:i, toIndex:j
+  }))).sort((a,b) => a.fromIndex + a.toIndex - b.fromIndex - b.toIndex);
+}
+
+function stationEndpoint(station) {
+  const stops = routingStops([station]);
+  // Garder les différents identifiants d’une même gare sans ajouter de trajet d’accès.
+  return stops.length === 1 ? {place:stops[0].stopId,offsets:[]} :
+    {place:location(station),offsets:stops};
 }
 
 function routingBranches(from, to, exploreByStation) {
@@ -841,6 +891,19 @@ function circuitousCityLegs(city, first, second) {
   return throughTransfers - direct > Math.max(10, direct / 2);
 }
 
+function trimLocalConnections(legs,from,to,viaStation) {
+  // Une gare déjà acceptée pour la ville suffit, sans prendre un autre train dans cette ville.
+  const local = (leg,city) => cityContainsStation(city,leg.from) && cityContainsStation(city,leg.to) &&
+    (!viaStation || !stopsOnLeg(leg).some(stop => sameStation(stop,viaStation)));
+  let start = 0;
+  let end = legs.length - 1;
+  while (start < end && local(legs[start],from) && !legs[start + 1].interlineWithPreviousLeg &&
+      cityContainsStation(from,legs[start + 1].from)) start++;
+  while (start < end && local(legs[end],to) && !legs[end].interlineWithPreviousLeg &&
+      cityContainsStation(to,legs[end - 1].to)) end--;
+  return start || end < legs.length - 1 ? legs.slice(start,end + 1) : legs;
+}
+
 function transferInsideCity(legs, from, to) {
   if (legs.slice(1).some((leg, i) => !leg.interlineWithPreviousLeg &&
     (from.groups?.some(station => closeStation(station, leg.from)) ||
@@ -853,16 +916,13 @@ function transferInsideCity(legs, from, to) {
     (!penultimate.interlineWithPreviousLeg && !last.interlineWithPreviousLeg && circuitousCityLegs(to, penultimate, last));
 }
 
-function trimMetroTramEnds(itinerary, from, to) {
+function trimCityAccess(itinerary, from, to) {
   const {legs} = itinerary;
-  const railwayLeg = leg => leg.mode !== 'WALK' && !metroOrTram(leg);
-  const first = legs.findIndex(railwayLeg);
+  const first = legs.findIndex(isRailLeg);
   if (first < 0) return itinerary;
-  const last = legs.findLastIndex(railwayLeg);
-  const canTrim = (city, station, removed) => city.groups?.some(candidate => sameStation(candidate,station)) &&
-    removed.some(metroOrTram);
-  const start = canTrim(from,legs[first].from,legs.slice(0,first)) ? first : 0;
-  const end = canTrim(to,legs[last].to,legs.slice(last + 1)) ? last + 1 : legs.length;
+  const last = legs.findLastIndex(isRailLeg);
+  const start = cityContainsStation(from,legs[first].from) ? first : 0;
+  const end = cityContainsStation(to,legs[last].to) ? last + 1 : legs.length;
   return start || end < legs.length ? {...itinerary, legs:legs.slice(start,end)} : itinerary;
 }
 
@@ -874,59 +934,144 @@ function journeyCount(total) {
 async function searchRoutes(from,to,params,modes,minimumTransfer,loading,signal,report,
   {preferred = [], onResult, onBatch, stationDeparture = false, stationArrival = false,
     exploreByStation = params.noCompulsoryReservation === true, departureBefore = Infinity,
-    branches = routingBranches(from,to,exploreByStation), progressUnit = 'gares'} = {}) {
+    exactPairs = false, branches = exactPairs ? stationPairBranches(from,to) : routingBranches(from,to,exploreByStation),
+    progressUnit = exactPairs ? 'paires de gares' : 'gares', viaStation, onStationPair, onRetry, checkEndpoints} = {}) {
   const cutoff = Date.parse(params.time);
   const byMode = modes.map(() => new Map());
   const errors = [];
   const priority = branch => Number(preferred.some(station => sameStation(station,from.groups ? branch.from : branch.to)));
   if (preferred.length) branches.sort((a,b) => priority(b) - priority(a));
-  for (let start = 0; start < branches.length; start += routeBatchSize) {
-    if (branches.length > 1) {
-      report(loading + ' ' + Math.min(start + routeBatchSize,branches.length) + '/' + branches.length + ' ' + progressUnit);
-    }
-    const batch = modes.map(() => []);
-    const requests = branches.slice(start,start + routeBatchSize).flatMap(branch => {
-      const {offsets} = branch;
-      const withOffsets = offsets.fromOffsets.length || offsets.toOffsets.length;
-      const fromPlace = stationDeparture && branch.from.stopId ? branch.from.stopId : location(branch.from);
-      const toPlace = stationArrival && branch.to.stopId ? branch.to.stopId : location(branch.to);
-      const query = {...params, fromPlace, toPlace};
-      return modes.map(async (mode,index) => {
-        let response;
-        try {
-          response = await request('/v6/plan',{...query,transitModes:branch.transitMode || mode.modes.join(',')},signal,
-            withOffsets ? offsets : undefined);
-        } catch (error) {
-          if (!signal.aborted) errors.push({label:mode.label,error});
-          return;
-        }
-        if (signal.aborted) return;
-        const found = [];
-        for (const candidate of response.itineraries || []) {
-          const itinerary = trimMetroTramEnds(candidate,from,to);
-          if (!railOnly(itinerary,mode.modes)) continue;
-          const legs = trainsWithTransfers(itinerary);
-          if (params.noCompulsoryReservation && legs.some(requiresReservation)) continue;
-          const departure = Date.parse(legs[0].startTime);
-          const outsideWindow = params.arriveBy ? Date.parse(legs.at(-1).endTime) > cutoff : departure < cutoff;
-          if (outsideWindow || departure >= departureBefore || changesIn(legs) > params.maxTransfers) continue;
-          if (!meetsTransferMinimum(legs,minimumTransfer) || transferInsideCity(legs,from,to)) continue;
-          const key = journeyKey(legs);
-          if (!byMode[index].has(key)) {
-            byMode[index].set(key,legs);
-            batch[index].push(legs);
-            found.push(legs);
-          }
-        }
-        if (found.length) onResult?.(found,index);
-      });
-    });
-    await Promise.all(requests);
-    if (signal.aborted) return null;
-    if (onBatch) await onBatch(batch);
+  let completed = 0;
+  function reportProgress() {
+    if (branches.length > 1 && !signal.aborted) report(loading + ' ' + completed + '/' + branches.length + ' ' + progressUnit);
   }
+
+  async function find(branch,mode,index) {
+    const origin = exactPairs ? stationEndpoint(branch.from) : null;
+    const destination = exactPairs ? stationEndpoint(branch.to) : null;
+    const offsets = exactPairs ? {fromOffsets:origin.offsets,toOffsets:destination.offsets} : branch.offsets;
+    const withOffsets = offsets.fromOffsets.length || offsets.toOffsets.length;
+    const fromPlace = origin?.place ?? branch.fromPlace ??
+      (stationDeparture && branch.from.stopId ? branch.from.stopId : location(branch.from));
+    const toPlace = destination?.place ?? branch.toPlace ??
+      (stationArrival && branch.to.stopId ? branch.to.stopId : location(branch.to));
+    let response;
+    try {
+      response = await requestPlan({ ...params,fromPlace,toPlace,transitModes:branch.transitMode || mode.modes.join(',') },
+        signal,withOffsets ? offsets : undefined,onRetry);
+    } catch (error) {
+      if (!signal.aborted) errors.push({label:mode.label,error});
+      return [];
+    }
+    if (signal.aborted) return [];
+    const found = [];
+    for (const candidate of response.itineraries || []) {
+      const itinerary = trimCityAccess(candidate,from,to);
+      if (onStationPair) {
+        const trains = itinerary.legs.filter(isRailLeg);
+        const legs = trimLocalConnections(trains,from,to,viaStation);
+        if (legs.length) onStationPair(legs[0].from,legs.at(-1).to);
+      }
+      if (!railOnly(itinerary,mode.modes)) continue;
+      const trains = trainsWithTransfers(itinerary);
+      if (exactPairs && (!sameStation(branch.from,trains[0].from) || !sameStation(branch.to,trains.at(-1).to))) continue;
+      const legs = trimLocalConnections(trains,from,to,viaStation);
+      if (checkEndpoints && !checkEndpoints(legs[0].from,legs.at(-1).to)) continue;
+      if (viaStation && !servesVia(legs,stop => sameStation(stop,viaStation))) continue;
+      if (params.noCompulsoryReservation && legs.some(requiresReservation)) continue;
+      const departure = Date.parse(legs[0].startTime);
+      const outsideWindow = params.arriveBy ? Date.parse(legs.at(-1).endTime) > cutoff : departure < cutoff;
+      if (outsideWindow || departure >= departureBefore || changesIn(legs) > params.maxTransfers) continue;
+      if (!meetsTransferMinimum(legs,minimumTransfer) || transferInsideCity(legs,from,to)) continue;
+      const key = journeyKey(legs);
+      if (!byMode[index].has(key)) {
+        byMode[index].set(key,legs);
+        found.push(legs);
+      }
+    }
+    if (found.length) onResult?.(found,index);
+    return found;
+  }
+
+  reportProgress();
+  if (exactPairs && !onBatch && branches.length > 1) {
+    // Traiter le mode demandé sur chaque paire avant les recherches complémentaires.
+    const queue = modes.flatMap((mode,index) => branches.map(branch => ({branch,mode,index})));
+    let next = 0;
+    async function drain() {
+      while (!signal.aborted && next < queue.length) {
+        const {branch,mode,index} = queue[next++];
+        await find(branch,mode,index);
+        if (index === 0) {
+          completed++;
+          reportProgress();
+        }
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(routeBatchSize * 2,queue.length)},drain));
+  } else {
+    for (let start = 0; !signal.aborted && start < branches.length; start += routeBatchSize) {
+      const rows = await Promise.all(branches.slice(start,start + routeBatchSize)
+        .map(branch => Promise.all(modes.map((mode,index) => find(branch,mode,index)))));
+      completed += rows.length;
+      reportProgress();
+      if (!signal.aborted && onBatch) await onBatch(modes.map((mode,index) => rows.flatMap(row => row[index])));
+    }
+  }
+  if (signal.aborted) return null;
   if (errors.length === branches.length * modes.length) throw errors[0].error;
   return {results:byMode.map(found => [...found.values()]),errors};
+}
+
+async function searchStationRoutes(from,to,params,modes,minimum,loading,signal,report,options) {
+  const branches = stationPairBranches(from,to);
+  const limit = routeBatchSize * 2;
+  if (branches.length <= limit) {
+    return searchRoutes(from,to,params,modes,minimum,loading,signal,report,{...options,exactPairs:true,branches});
+  }
+
+  // Pour les grands groupes, utiliser le moteur pour repérer les gares du trajet ferroviaire.
+  const endpoint = station => station.groups
+    ? {place:location(station),offsets:routingStops(station.groups)} : stationEndpoint(station);
+  const origin = endpoint(from);
+  const destination = endpoint(to);
+  const accepts = (choice,station) => choice.groups ? cityContainsStation(choice,station) : sameStation(choice,station);
+  const grouped = {...options,branches:[{from,to,fromPlace:origin.place,toPlace:destination.place,
+    offsets:{fromOffsets:origin.offsets,toOffsets:destination.offsets}}],
+    checkEndpoints:(departure,arrival) => accepts(from,departure) && accepts(to,arrival)};
+  if (params.noCompulsoryReservation) return searchRoutes(from,to,params,modes,minimum,loading,signal,report,grouped);
+  const samePair = (branch,origin,destination) => sameStation(branch.from,origin) && sameStation(branch.to,destination);
+  const priority = directStationPairs(from,to,modes[0]).map(pair =>
+    branches.find(branch => samePair(branch,pair.from,pair.to))).filter(Boolean);
+  const ranked = [...new Set([...priority,...branches])];
+  const firstPairs = ranked.slice(0,routeBatchSize);
+  const hints = new Set();
+  const addHint = (origin,destination) => {
+    const match = branches.find(branch => samePair(branch,origin,destination));
+    if (match) hints.add(match);
+  };
+  const trySearch = async (activeModes,settings) => {
+    try {
+      return await searchRoutes(from,to,params,activeModes,minimum,loading,signal,() => {},settings);
+    } catch (error) {
+      return {results:[],errors:[{label:activeModes[0].label,error}],failed:error};
+    }
+  };
+  const exact = ready => trySearch([modes[0]],{...options,exactPairs:true,branches:ready});
+  const first = exact(firstPairs);
+  const guide = await trySearch(modes,{...grouped,onStationPair:addHint});
+  if (signal.aborted) return null;
+  const followup = [...new Set([...hints,...(guide.failed || !guide.results.some(routes => routes.length) ? ranked : [])])]
+    .filter(pair => !firstPairs.includes(pair)).slice(0,limit - firstPairs.length);
+  const [initial,extra] = await Promise.all([first,followup.length ? exact(followup) : null]);
+  if (signal.aborted) return null;
+  if (guide.failed && initial.failed && (!extra || extra.failed)) throw guide.failed;
+  return {
+    results:modes.map((mode,index) => [
+      ...(guide.results[index] || []),...(initial.results[index] || []),...(extra?.results[index] || [])
+    ]),
+    errors:[...guide.errors,...initial.errors,...(extra?.errors || [])]
+  };
 }
 
 async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,viaQuery,places:cityLookup},signal) {
@@ -936,7 +1081,10 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,vi
   const {to} = section.at(-1);
   const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
   const viaName = criteria.viaName && normalizedName(criteria.viaName);
-  const matchesVia = place => Boolean(viaName) && normalizedName(place.name || '') === viaName;
+  const stationOptions = criteria.stationOptions;
+  const chosenVia = stationOptions?.candidates?.[2]?.[stationOptions.selected?.[2] ?? 0];
+  const matchesVia = place => chosenVia?.groups ? cityContainsStation(chosenVia,place) :
+    Boolean(viaName) && normalizedName(place.name || '') === viaName;
   const minimumAt = station => matchesVia(station) && criteria.viaStay > 0 ? Math.max(minimum,criteria.viaStay) : minimum;
   const nextMorning = leg => leg.overnightVia && criteria.viaNextDeparture
     ? Date.parse(stationDate(localDateTime(new Date(leg.startTime),leg.from.tz).day,criteria.viaNextDeparture,leg.from.tz))
@@ -954,11 +1102,10 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,vi
     throw new Error('Départ possible à partir de ' + journeyClock(ready,from,criteria.day) + ' pour laisser le temps de changer de train.');
   }
   const modes = mode === 'all' ? [searchModes.classic,searchModes.all] : [searchModes[mode]];
-  const places = leg => [leg.from,...(leg.intermediateStops || []),leg.to];
-  const containsVia = legs => legs.some(leg => places(leg).some(matchesVia));
+  const containsVia = legs => servesVia(legs,matchesVia);
   const viaOutside = containsVia(prefix) || containsVia(suffix);
   const keepVia = viaName && (!viaQuery || viaOutside);
-  const via = keepVia && [...prefix,...section,...suffix].flatMap(places)
+  const via = keepVia && [...prefix,...section,...suffix].flatMap(stopsOnLeg)
     .find(place => place.stopId && matchesVia(place));
   if (keepVia && !via) return [];
   if (viaQuery && active && !active.signal.aborted) {
@@ -979,13 +1126,6 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,vi
   const transferBudget = legs => 5 - changesIn(legs) - Number(legs.length > 0);
   const searchSection = (origin,destination,earliest,maxTransfers,requiredVia,exact = '',changeStation) => {
     const params = {radius:350,language:'fr',time:new Date(earliest).toISOString(),detailedLegs:false,maxTransfers};
-    if (requiredVia && criteria.viaStay === 'nuit') {
-      return searchOvernight(origin,destination,via,criteria.day,criteria.viaNextDeparture,params,modes,minimum,signal,() => {});
-    }
-    if (requiredVia) {
-      params.via = via.stopId;
-      if (criteria.viaStay > 0) params.viaMinimumStay = criteria.viaStay;
-    }
     if (changeStation) {
       params.via = changeStation.stopId || changeStation.id;
       params.viaMinimumStay = Math.max(1,minimum);
@@ -994,8 +1134,14 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,vi
       params.numItineraries = 1;
     }
     if (exact) Object.assign(params,{searchWindow:60,numItineraries:1,minTransferTime:minimum,arriveBy:exact === 'arrival'});
-    return searchRoutes(origin,destination,params,changeStation ? [searchModes[mode]] : modes,minimum,'',signal,() => {},
-      {stationDeparture:Boolean(exact),stationArrival:exact === 'arrival'});
+    const viaOptions = requiredVia && (chosenVia?.groups ? chosenVia : via);
+    return searchViaOptions(viaOptions,signal,stop => {
+      if (stop && criteria.viaStay === 'nuit') {
+        return searchOvernight(origin,destination,stop,criteria.day,criteria.viaNextDeparture,params,modes,minimum,signal,() => {});
+      }
+      return searchRoutes(origin,destination,queryAtVia(params,stop,criteria.viaStay),changeStation ? [searchModes[mode]] : modes,
+        minimum,'',signal,() => {}, {stationDeparture:Boolean(exact),stationArrival:exact === 'arrival',viaStation:stop});
+    });
   };
   const requiredVia = via && !viaOutside;
   const maxTransfers = direct ? 0 : Math.max(0,transferBudget(prefix));
@@ -1207,7 +1353,7 @@ async function searchOvernight(from,to,via,day,nextDeparture,params,modes,minimu
   report(toVia);
   // Chaque famille de trains commence son deuxième tronçon dès que le premier est disponible.
   const searches = await Promise.allSettled(modes.map(async (mode,index) => {
-    const first = await searchRoutes(from,via,params,[mode],minimumTransfer,toVia,signal,report);
+    const first = await searchStationRoutes(from,via,params,[mode],minimumTransfer,toVia,signal,report);
     if (signal.aborted) return null;
     const candidates = first.results[0];
     const zone = via.tz || candidates[0]?.at(-1).to.tz;
@@ -1218,7 +1364,7 @@ async function searchOvernight(from,to,via,day,nextDeparture,params,modes,minimu
     const join = routes => joinOvernight(arrivals,routes.filter(legs => sameStation(legs[0].from,via) &&
       localDateTime(new Date(legs[0].startTime),zone).day === nextDay),params.maxTransfers,minimumTransfer);
     report(fromVia);
-    const second = await searchRoutes(via,to,{...params,time:departureTime},[mode],minimumTransfer,fromVia,signal,report,{
+    const second = await searchStationRoutes(via,to,{...params,time:departureTime},[mode],minimumTransfer,fromVia,signal,report,{
       onResult(routes) { onResult?.(join(routes),index); }
     });
     return second && {routes:join(second.results[0]),errors:[...first.errors,...second.errors]};
@@ -1232,21 +1378,48 @@ async function searchOvernight(from,to,via,day,nextDeparture,params,modes,minimu
   };
 }
 
-function railSearchQuery(criteria,from,via) {
+function railSearchQuery(criteria,from) {
   const requested = Date.parse(stationDate(criteria.day,criteria.time,from.tz));
   const cutoff = Math.max(requested,criteria.earliest ?? -Infinity);
-  const params = {
+  return {
     radius:350,language:'fr',time:new Date(cutoff).toISOString(),detailedLegs:false,maxTransfers:5
   };
-  if (via) {
-    params.via = via.stopId || via.id;
-    if (criteria.viaStay > 0) params.viaMinimumStay = criteria.viaStay;
+}
+
+function queryAtVia(params,via,stay) {
+  if (!via) return params;
+  const query = {...params,via:via.stopId || via.id};
+  if (stay > 0) query.viaMinimumStay = stay;
+  return query;
+}
+
+async function searchViaOptions(via,signal,search) {
+  if (!via?.groups) return search(via);
+
+  const combined = {results:[],errors:[]};
+  const failures = [];
+  for (let start = 0; start < via.groups.length; start += routeBatchSize) {
+    if (signal.aborted) return null;
+    const batch = via.groups.slice(start,start + routeBatchSize);
+    const outcomes = await Promise.allSettled(batch.map(stop => search(stop)));
+    if (signal.aborted) return null;
+    for (const [index,outcome] of outcomes.entries()) {
+      if (outcome.status === 'rejected') {
+        failures.push(outcome.reason);
+        combined.errors.push({label:'l’étape à ' + stationName(batch[index]),error:outcome.reason});
+        continue;
+      }
+      if (!outcome.value) continue;
+      combined.results.push(...outcome.value.results);
+      combined.errors.push(...outcome.value.errors);
+    }
   }
-  return params;
+  if (failures.length === via.groups.length) throw failures[0];
+  return combined;
 }
 
 async function searchDirectTrains([from,to,via],criteria,signal,report,onResult) {
-  const params = railSearchQuery(criteria,from,via);
+  const params = railSearchQuery(criteria,from);
   const nextDay = new Date(Date.parse(criteria.day) + 86400000).toISOString().slice(0,10);
   const departureBefore = Date.parse(stationDate(nextDay,'00:00',from.tz));
   const searchWindow = Math.ceil((departureBefore - Date.parse(params.time)) / 1000);
@@ -1257,8 +1430,9 @@ async function searchDirectTrains([from,to,via],criteria,signal,report,onResult)
   const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
   async function search(options) {
     try {
-      const response = await searchRoutes(from,to,query,[searchModes.all],minimum,label,signal,report,
-        {departureBefore,onResult,...options});
+      const response = await searchViaOptions(via,signal,stop =>
+        searchRoutes(from,to,queryAtVia(query,stop,criteria.viaStay),[searchModes.all],minimum,label,signal,report,
+          {departureBefore,onResult,...options,viaStation:stop}));
       return Boolean(response?.errors.length);
     } catch {
       return true;
@@ -1275,7 +1449,7 @@ async function searchDirectTrains([from,to,via],criteria,signal,report,onResult)
     clearTimeout(wait);
     if (signal.aborted) return true;
   }
-  searches.push(search({exploreByStation:true,stationDeparture:true,stationArrival:true}));
+  searches.push(search(via?.groups ? {} : {exploreByStation:true,stationDeparture:true,stationArrival:true}));
   return (await Promise.all(searches)).some(Boolean);
 }
 
@@ -1352,7 +1526,7 @@ addDirectsButton.addEventListener('click',async () => {
   }
 });
 
-async function plan([from,to,via], criteria, signal) {
+async function plan([from,to,via], criteria, signal, onSupplement) {
   const loading = 'Recherche des trains…';
   const supplement = 'Recherche de trajets régionaux et classiques…';
   status.textContent = loading;
@@ -1393,13 +1567,16 @@ async function plan([from,to,via], criteria, signal) {
   try {
     const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
     const overnight = via && criteria.viaStay === 'nuit';
-    const params = railSearchQuery(criteria,from,overnight ? null : via);
+    const params = railSearchQuery(criteria,from);
     const cutoff = Date.parse(params.time);
+    const onRetry = !criteria.sleeperOnly && !overnight
+      ? () => report('Nouvel essai auprès de Transitous dans 5 secondes…') : undefined;
     async function search(query,modes,label,options) {
       try {
-        return overnight
-          ? await searchOvernight(from,to,via,criteria.day,criteria.viaNextDeparture,query,modes,minimum,signal,report,options?.onResult)
-          : await searchRoutes(from,to,query,modes,minimum,label,signal,report,options);
+        return await searchViaOptions(via,signal,stop => overnight
+          ? searchOvernight(from,to,stop,criteria.day,criteria.viaNextDeparture,query,modes,minimum,signal,report,options?.onResult)
+          : searchStationRoutes(from,to,queryAtVia(query,stop,criteria.viaStay),modes,minimum,label,signal,report,
+            {...options,viaStation:stop,onRetry}));
       } catch (error) {
         return {results:[],errors:[{label:label === loading ? 'la recherche initiale' : 'la recherche complémentaire',error}],failed:error};
       }
@@ -1440,7 +1617,10 @@ async function plan([from,to,via], criteria, signal) {
       publish(results.flatMap(result => result.results),results.flatMap(result => result.errors),true);
       return;
     }
-    const initialModes = [selected,...Object.values(searchModes).filter(mode => mode !== selected)];
+    // Une ville à l’étape ouvre déjà plusieurs recherches, une par gare.
+    const initialModes = via?.groups && !overnight
+      ? [searchModes.all]
+      : [selected,...Object.values(searchModes).filter(mode => mode !== selected)];
     const initial = await search(params,initialModes,loading,{onResult:displayDuringSearch(overnight
       ? 'Recherche au départ de ' + via.name + ' le lendemain…' : loading)});
     if (!initial || signal.aborted) return;
@@ -1450,9 +1630,12 @@ async function plan([from,to,via], criteria, signal) {
       return;
     }
     publish(initial.results,initial.errors);
+    onSupplement(initial.errors.length === 0);
     report(supplement);
     const query = {...params,noCompulsoryReservation:true};
-    const modes = [searchModes.classic,searchModes.regional];
+    const modes = via?.groups
+      ? [selected === searchModes.regional ? searchModes.regional : searchModes.classic]
+      : [searchModes.classic,searchModes.regional];
     const tried = modes.map(() => []);
     const preferred = initial.results.flat().map(legs => from.groups ? legs[0].from : legs.at(-1).to);
     const extra = await search(query,modes,supplement,{preferred,onResult:displayDuringSearch(supplement),async onBatch(batch) {
@@ -1493,17 +1676,21 @@ form.addEventListener('submit', async event => {
   status.textContent = 'Recherche des gares…';
   extraStatus.hidden = true;
   const minTransfer = Number(minimumTransferField.value);
+  const searchLimit = sleeperField.checked || viaStay === 'nuit' ? journeySearchTimeout : retryingSearchTimeout;
+  let onlySupplementPending = false;
   const deadline = setTimeout(() => {
     if (signal.aborted) return;
     controller.abort();
-    const seconds = journeySearchTimeout / 1000;
+    const seconds = searchLimit / 1000;
     if (displayedCriteria) {
-      extraStatus.textContent = 'Recherche arrêtée après ' + seconds + ' secondes · Résultats partiels';
+      extraStatus.textContent = onlySupplementPending
+        ? 'Recherche complémentaire arrêtée après ' + seconds + ' secondes.'
+        : 'Recherche arrêtée après ' + seconds + ' secondes · Résultats partiels';
       extraStatus.hidden = false;
     } else {
       status.textContent = 'Aucun voyage reçu dans la limite de ' + seconds + ' secondes.';
     }
-  },journeySearchTimeout);
+  },searchLimit);
   try {
     if (!stationSelection || queries.some((query, i) => query !== stationSelection.queries[i])) {
       el('stations').hidden = true;
@@ -1524,9 +1711,9 @@ form.addEventListener('submit', async event => {
     const criteria = {day:dayField.value, time:timeField.value, queries, minTransfer, viaStay, sleeperOnly:sleeperField.checked,
       viaNextDeparture:viaStay === 'nuit' ? viaNextDepartureField.value : null,
       viaName:places[2]?.name,
-      stations:places.map(stationId),stationOptions:{candidates,selected},
+      stations:places.map(stationId),stationOptions:{candidates,selected,viaCityChoices:true},
       earliest:dayField.value === current.day ? now.getTime() : null};
-    await plan(places,criteria,signal);
+    await plan(places,criteria,signal,complete => { onlySupplementPending = complete; });
     if (controller === active) {
       if (!displayedCriteria) {
         const message = status.textContent;
@@ -1717,7 +1904,8 @@ function restoreSearchForm(previousComparison) {
   displayedCriteria = previousComparison;
   resetDirectAddition(previousComparison);
   const options = previousComparison.stationOptions;
-  if (Array.isArray(options?.candidates) && options.candidates.length === 3 &&
+  if ((!previousComparison.queries[2] || options?.viaCityChoices) &&
+      Array.isArray(options?.candidates) && options.candidates.length === 3 &&
       options.candidates.every(list => Array.isArray(list) && list.length)) {
     stationChoices(previousComparison.queries,options.candidates,options.selected);
   } else restoreStationsButton.hidden = false;

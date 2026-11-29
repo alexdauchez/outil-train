@@ -1665,7 +1665,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   function updateTitle() {
     if (!state || panel.hidden) return;
     const [from,to,via] = state.search.queries;
-    const waypoint = via ? ' via ' + upperFirst(state.search.viaName || via) : '';
+    const waypoint = via ? ' via ' + upperFirst(via) : '';
     const zone = state.entries[0]?.legs[0]?.from.tz;
     const ends = [from,to].map(query => stationName({name:upperFirst(query)}));
     const routeLabel = ends.join(' → ') + waypoint;
