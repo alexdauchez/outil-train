@@ -1,4 +1,4 @@
-import {createComparison, upperFirst} from './comparison.js?v=52';
+import {createComparison, upperFirst} from './comparison.js?v=61';
 import {createDatePicker} from './date-picker.js?v=1';
 
 const api = 'https://api.transitous.org/api';
@@ -17,6 +17,22 @@ const dayField = el('day');
 const timeField = el('time');
 const viaField = el('via');
 const placeFields = [el('from'),el('to'),viaField];
+
+const tabControls = 'a, button, input, select, summary, textarea, [tabindex]';
+const tabFields = ':is(#search, .alternative-form) input:not([type=checkbox], [type=radio]), ' +
+  '#date-trigger, #calendar-days button, #stations select, input.fare';
+function restrictTabStops() {
+  for (const control of document.querySelectorAll(tabControls)) {
+    if (control.getAttribute('tabindex') !== '-1' && !control.matches(tabFields)) control.tabIndex = -1;
+  }
+}
+restrictTabStops();
+new MutationObserver(records => {
+  if (records.some(record => record.type === 'attributes'
+    ? record.target.tabIndex !== -1
+    : [...record.addedNodes].some(node => node.nodeType === Node.ELEMENT_NODE))) restrictTabStops();
+}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['tabindex']});
+
 document.addEventListener('keydown',event => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'a') return;
   const field = document.activeElement;
@@ -99,7 +115,7 @@ const comparison = createComparison({node, localDateTime, stationName, stationTe
       if (focused) hiddenJourneysButton.focus({preventScroll:true});
     }
     status.append(' · Heure locale');
-  }, pick(legs, host) {
+  }, pick(legs, host, sections, fit) {
     if (!legs) {
       journeyPanel.hidden = true;
       el('journey-home').append(journeyPanel);
@@ -107,7 +123,7 @@ const comparison = createComparison({node, localDateTime, stationName, stationTe
     }
     host.append(journeyPanel);
     journeyPanel.hidden = false;
-    showJourney(legs);
+    showJourney(legs,sections,fit);
   }
 });
 hiddenJourneysButton.addEventListener('click',() => comparison.toggleHidden());
@@ -656,12 +672,13 @@ el('swap-stations').addEventListener('click', () => {
 
 const stationId = place => place?.stopId || place?.id || place?.name || '';
 
+async function viaStations(query,signal) {
+  if (!query) return [null];
+  return (await stations(query,signal)).filter(hit => !hit.groups && (hit.stopId || hit.id));
+}
+
 function lookupStationChoices(queries,signal) {
-  return Promise.all(queries.map((query,index) => {
-    if (index !== 2) return stations(query,signal);
-    if (!query) return [null];
-    return stations(query,signal).then(list => list.filter(hit => !hit.groups && (hit.stopId || hit.id)));
-  }));
+  return Promise.all(queries.map((query,index) => index === 2 ? viaStations(query,signal) : stations(query,signal)));
 }
 
 restoreStationsButton.addEventListener('click',async () => {
@@ -706,6 +723,29 @@ function routingBranches(from, to, exploreByStation) {
   }));
 }
 
+function directStationPairs(from,to,mode) {
+  const stationModes = station => new Set((station.stops || [station])
+    .flatMap(stop => stop.modes || mode.modes));
+  const origins = (from.groups || [from]).map(station => ({station,modes:stationModes(station)}));
+  const destinations = (to.groups || [to]).map(station => ({station,modes:stationModes(station)}));
+  const rankedModes = ['HIGHSPEED_RAIL','NIGHT_RAIL','LONG_DISTANCE','REGIONAL_RAIL','SUBURBAN'];
+  const pairs = [];
+  for (const origin of origins) {
+    for (const destination of destinations) {
+      const rank = rankedModes.findIndex(type => mode.modes.includes(type) &&
+        origin.modes.has(type) && destination.modes.has(type));
+      if (rank === -1) continue;
+      pairs.push({
+        from:origin.station, to:destination.station, rank, transitMode:rankedModes[rank],
+        distance:distanceKm(origin.station,destination.station),
+        offsets:{fromOffsets:[],toOffsets:[]}
+      });
+    }
+  }
+  // Quelques requêtes précises en parallèle complètent la recherche de toutes les gares.
+  return pairs.sort((a,b) => a.rank - b.rank || a.distance - b.distance).slice(0,routeBatchSize * 2);
+}
+
 function circuitousCityLegs(city, first, second) {
   if (!city.groups) return false;
   const places = [first.from, first.to, second.from, second.to];
@@ -747,16 +787,17 @@ function journeyCount(total) {
 }
 
 async function searchRoutes(from,to,params,modes,minimumTransfer,loading,signal,report,
-  {preferred = [], onResult, onBatch, stationDeparture = false, stationArrival = false} = {}) {
+  {preferred = [], onResult, onBatch, stationDeparture = false, stationArrival = false,
+    exploreByStation = params.noCompulsoryReservation === true, departureBefore = Infinity,
+    branches = routingBranches(from,to,exploreByStation), progressUnit = 'gares'} = {}) {
   const cutoff = Date.parse(params.time);
   const byMode = modes.map(() => new Map());
   const errors = [];
-  const branches = routingBranches(from,to,params.noCompulsoryReservation === true);
   const priority = branch => Number(preferred.some(station => sameStation(station,from.groups ? branch.from : branch.to)));
   if (preferred.length) branches.sort((a,b) => priority(b) - priority(a));
   for (let start = 0; start < branches.length; start += routeBatchSize) {
     if (branches.length > 1) {
-      report(loading + ' ' + Math.min(start + routeBatchSize,branches.length) + '/' + branches.length + ' gares');
+      report(loading + ' ' + Math.min(start + routeBatchSize,branches.length) + '/' + branches.length + ' ' + progressUnit);
     }
     const batch = modes.map(() => []);
     const requests = branches.slice(start,start + routeBatchSize).flatMap(branch => {
@@ -768,7 +809,7 @@ async function searchRoutes(from,to,params,modes,minimumTransfer,loading,signal,
       return modes.map(async (mode,index) => {
         let response;
         try {
-          response = await request('/v6/plan',{...query,transitModes:mode.modes.join(',')},signal,
+          response = await request('/v6/plan',{...query,transitModes:branch.transitMode || mode.modes.join(',')},signal,
             withOffsets ? offsets : undefined);
         } catch (error) {
           if (!signal.aborted) errors.push({label:mode.label,error});
@@ -781,8 +822,9 @@ async function searchRoutes(from,to,params,modes,minimumTransfer,loading,signal,
           if (!railOnly(itinerary,mode.modes)) continue;
           const legs = trainsWithTransfers(itinerary);
           if (params.noCompulsoryReservation && legs.some(requiresReservation)) continue;
-          const outsideWindow = params.arriveBy ? Date.parse(legs.at(-1).endTime) > cutoff : Date.parse(legs[0].startTime) < cutoff;
-          if (outsideWindow || changesIn(legs) > params.maxTransfers) continue;
+          const departure = Date.parse(legs[0].startTime);
+          const outsideWindow = params.arriveBy ? Date.parse(legs.at(-1).endTime) > cutoff : departure < cutoff;
+          if (outsideWindow || departure >= departureBefore || changesIn(legs) > params.maxTransfers) continue;
           if (!meetsTransferMinimum(legs,minimumTransfer) || transferInsideCity(legs,from,to)) continue;
           const key = journeyKey(legs);
           if (!byMode[index].has(key)) {
@@ -802,7 +844,7 @@ async function searchRoutes(from,to,params,modes,minimumTransfer,loading,signal,
   return {results:byMode.map(found => [...found.values()]),errors};
 }
 
-async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,places:cityLookup},signal) {
+async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,viaQuery,places:cityLookup},signal) {
   const {prefix,section,suffix} = scope;
   const first = section[0];
   const {from} = first;
@@ -818,21 +860,39 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,pl
   const ready = before ? Math.max(nextMorning(first),
     Date.parse(before.endTime) + minimumAt(before.to) * 60000) : -Infinity;
   const day = localDateTime(new Date(first.startTime),from.tz).day;
-  const time = departure ? Date.parse(stationDate(day,departure,from.tz)) : Math.max(Date.parse(first.startTime),ready);
+  const arrivalOnly = Boolean(arrival && !departure);
+  const earliest = arrivalOnly ? Date.parse(stationDate(day,'00:00',from.tz)) : Date.parse(first.startTime);
+  const time = departure ? Date.parse(stationDate(day,departure,from.tz)) : Math.max(earliest,ready);
+  const arrivalDay = localDateTime(new Date(section.at(-1).endTime),to.tz).day;
+  const arrivalTime = arrival ? Date.parse(stationDate(arrivalDay,arrival,to.tz)) : null;
   if (time < ready) {
     throw new Error('Départ possible à partir de ' + journeyClock(ready,from,criteria.day) + ' pour laisser le temps de changer de train.');
   }
   const modes = mode === 'all' ? [searchModes.classic,searchModes.all] : [searchModes[mode]];
   const places = leg => [leg.from,...(leg.intermediateStops || []),leg.to];
   const containsVia = legs => legs.some(leg => places(leg).some(matchesVia));
-  const via = viaName && [...prefix,...section,...suffix].flatMap(places)
+  const viaOutside = containsVia(prefix) || containsVia(suffix);
+  const keepVia = viaName && (!viaQuery || viaOutside);
+  const via = keepVia && [...prefix,...section,...suffix].flatMap(places)
     .find(place => place.stopId && matchesVia(place));
-  if (viaName && !via) return [];
+  if (keepVia && !via) return [];
+  if (viaQuery && active && !active.signal.aborted) {
+    active.abort();
+    active = null;
+    extraStatus.hidden = true;
+  }
+  const [[cityFrom,cityTo],[changeVia]] = await Promise.all([
+    cityLookup || alternativePlaces(scope,criteria,signal),viaStations(viaQuery,signal)
+  ]);
+  if (signal.aborted) return [];
+  if (viaQuery && !changeVia) throw new Error('Gare de correspondance introuvable. Préciser le nom de la gare.');
+  const isChangeAtVia = (leg,before) => !leg.interlineWithPreviousLeg && leg.tripId !== before.tripId &&
+    sameStation(before.to,changeVia) && sameStation(leg.from,changeVia);
   const hasViaStay = legs => via && containsVia(legs) && (!criteria.viaStay || legs.slice(1).some((leg, index) =>
     matchesVia(legs[index].to) && (criteria.viaStay === 'nuit' ? overnightTransfer(legs[index],leg) :
       span(legs[index].endTime,leg.startTime) >= criteria.viaStay)));
   const transferBudget = legs => 5 - changesIn(legs) - Number(legs.length > 0);
-  const searchSection = (origin,destination,earliest,maxTransfers,requiredVia,exact = '') => {
+  const searchSection = (origin,destination,earliest,maxTransfers,requiredVia,exact = '',changeStation) => {
     const params = {radius:350,language:'fr',time:new Date(earliest).toISOString(),detailedLegs:false,maxTransfers};
     if (requiredVia && criteria.viaStay === 'nuit') {
       return searchOvernight(origin,destination,via,criteria.day,criteria.viaNextDeparture,params,modes,minimum,signal,() => {});
@@ -841,14 +901,19 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,pl
       params.via = via.stopId;
       if (criteria.viaStay > 0) params.viaMinimumStay = criteria.viaStay;
     }
+    if (changeStation) {
+      params.via = changeStation.stopId || changeStation.id;
+      params.viaMinimumStay = Math.max(1,minimum);
+      params.minTransferTime = minimum;
+      params.searchWindow = 4 * 3600;
+      params.numItineraries = 1;
+    }
     if (exact) Object.assign(params,{searchWindow:60,numItineraries:1,minTransferTime:minimum,arriveBy:exact === 'arrival'});
-    return searchRoutes(origin,destination,params,modes,minimum,'',signal,() => {},
+    return searchRoutes(origin,destination,params,changeStation ? [searchModes[mode]] : modes,minimum,'',signal,() => {},
       {stationDeparture:Boolean(exact),stationArrival:exact === 'arrival'});
   };
-  const requiredVia = via && !containsVia(prefix) && !containsVia(suffix);
+  const requiredVia = via && !viaOutside;
   const maxTransfers = direct ? 0 : Math.max(0,transferBudget(prefix));
-  const [cityFrom,cityTo] = await (cityLookup || alternativePlaces(scope,criteria,signal));
-  if (signal.aborted) return [];
   const candidates = new Map();
   const original = journeyKey(section);
   const matchesPlace = (place,station,city) => sameStation(place,station) || city.groups?.some(group => sameStation(group,place));
@@ -858,24 +923,26 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,pl
       const departureTime = Date.parse(next.startTime);
       if (!matchesPlace(next.from,from,cityFrom) || !matchesPlace(last.to,to,cityTo) || departureTime < time ||
           (departure && Math.floor(departureTime / 60000) !== time / 60000) ||
-          (arrival && localDateTime(new Date(last.endTime),last.to.tz).time !== arrival)) continue;
+          (arrival && Math.floor(Date.parse(last.endTime) / 60000) !== arrivalTime / 60000)) continue;
+      if (changeVia && (localDateTime(new Date(departureTime),next.from.tz).day !== day ||
+          !legs.slice(1).some((leg,index) => isChangeAtVia(leg,legs[index])))) continue;
       const key = journeyKey(legs);
       if (key !== original) candidates.set(key,legs);
     }
   }
   const broader = cityFrom !== from || cityTo !== to;
   async function collectSearches(exact, when) {
-    const requests = [searchSection(from,to,when,maxTransfers,requiredVia,exact)];
-    if (broader) requests.push(searchSection(cityFrom,cityTo,when,maxTransfers,requiredVia,exact));
+    const requests = [searchSection(from,to,when,maxTransfers,requiredVia,exact,changeVia)];
+    if (broader) requests.push(searchSection(cityFrom,cityTo,when,maxTransfers,requiredVia,exact,changeVia));
     const results = await Promise.allSettled(requests);
     if (signal.aborted) return;
     if (results.every(result => result.status === 'rejected')) throw results[0].reason;
     for (const result of results) if (result.status === 'fulfilled') collect(result.value,cityFrom,cityTo);
   }
-  await collectSearches(departure ? 'departure' : '',time);
-  if (!candidates.size && arrival && !signal.aborted && !(requiredVia && criteria.viaStay === 'nuit')) {
-    const arrivalDay = localDateTime(new Date(section.at(-1).endTime),to.tz).day;
-    const latest = Date.parse(stationDate(arrivalDay,arrival,to.tz)) + 59999;
+  const overnight = requiredVia && criteria.viaStay === 'nuit';
+  if (!arrivalOnly || overnight) await collectSearches(departure ? 'departure' : '',time);
+  if (!candidates.size && arrival && !signal.aborted && !overnight) {
+    const latest = arrivalTime + 59999;
     if (latest >= time) await collectSearches('arrival',latest);
   }
   const ranked = [...candidates.values()].sort((a,b) => Date.parse(a[0].startTime) - Date.parse(b[0].startTime) ||
@@ -937,11 +1004,23 @@ async function findAlternatives(scope,criteria,mode,{departure,arrival,direct,pl
     if (changesIn(joined) > 5 || !meetsTransferMinimum(joined,minimum) || (via && !hasViaStay(joined))) return null;
     const journey = describeJourney(joined,criteria.day);
     if (journey.night && criteria.viaStay !== 'nuit') return null;
+    if (changeVia) journey.alternativeVia = changeVia.name;
     return {journey, first:next, last, afterIndex:start.length, keepsSuffix};
   }));
   const complete = alternatives.filter(Boolean);
-  if (!complete.length && ranked.length && !signal.aborted) {
-    throw new Error('Horaire trouvé pour ce billet. Aucun enchaînement compatible avec le voyage complet.');
+  if (!complete.length && !signal.aborted) {
+    const directTicket = changesIn(section) === 0;
+    const matchesCurrent = (departure || arrival) && !changeVia && (!direct || directTicket) &&
+      (!departure || Math.floor(Date.parse(first.startTime) / 60000) === time / 60000) &&
+      (!arrival || Math.floor(Date.parse(section.at(-1).endTime) / 60000) === arrivalTime / 60000);
+    if (matchesCurrent) {
+      const kind = directTicket ? 'Train de ' : 'Trajet de ';
+      const hour = localDateTime(new Date(first.startTime),from.tz).time;
+      throw new Error(kind + hour + ' déjà sélectionné.');
+    }
+    if (ranked.length) {
+      throw new Error('Horaire trouvé pour ce billet. Aucun enchaînement compatible avec le voyage complet.');
+    }
   }
   return complete;
 }
@@ -1132,6 +1211,32 @@ async function plan([from,to,via], criteria, signal) {
     }
     const selected = searchModes[selectedRailMode()];
     const initialModes = [selected,...Object.values(searchModes).filter(mode => mode !== selected)];
+    const directSearches = [];
+    if (directField.checked && !overnight) {
+      const nextDay = new Date(Date.parse(criteria.day) + 86400000).toISOString().slice(0,10);
+      const departureBefore = Date.parse(stationDate(nextDay,'00:00',from.tz));
+      const searchWindow = Math.ceil((departureBefore - cutoff) / 1000);
+      if (searchWindow > 0) {
+        const query = {...params,maxTransfers:0,searchWindow,numItineraries:1};
+        const label = 'Recherche des trains directs…';
+        const options = {departureBefore,onResult:routes => publish([routes])};
+        if (!via) {
+          const branches = directStationPairs(from,to,selected);
+          if (branches.length) {
+            const direct = search(query,[selected],label,{...options,branches,progressUnit:'paires de gares'});
+            directSearches.push(direct);
+            let wait;
+            // Donner un temps d’avance aux directs sans interrompre les réponses plus lentes.
+            await Promise.race([direct,new Promise(resolve => { wait = setTimeout(resolve,2500); })]);
+            clearTimeout(wait);
+            if (signal.aborted) return;
+          }
+        }
+        directSearches.push(search(query,[selected],label,{
+          ...options,exploreByStation:true,stationDeparture:true,stationArrival:true
+        }));
+      }
+    }
     const initial = await search(params,initialModes,loading,{onResult:displayDuringSearch(overnight
       ? 'Recherche au départ de ' + via.name + ' le lendemain…' : loading)});
     if (!initial || signal.aborted) return;
@@ -1141,6 +1246,13 @@ async function plan([from,to,via], criteria, signal) {
       return;
     }
     publish(initial.results,initial.errors);
+    if (directSearches.length) {
+      const directs = (await Promise.all(directSearches)).filter(Boolean);
+      if (signal.aborted) return;
+      if (initial.failed && directs.every(result => result.failed) && !shown) throw initial.failed;
+      publish(directs.flatMap(result => result.results),directs.flatMap(result => result.errors),true);
+      return;
+    }
     report(supplement);
     const query = {...params,noCompulsoryReservation:true};
     const modes = [searchModes.classic,searchModes.regional];
@@ -1152,7 +1264,7 @@ async function plan([from,to,via], criteria, signal) {
       }
     }});
     if (!extra || signal.aborted) return;
-    if (initial.failed && extra.failed) throw initial.failed;
+    if (initial.failed && extra.failed && !shown) throw initial.failed;
     publish(extra.results,extra.errors,true);
   } catch (error) {
     if (!signal.aborted) status.textContent = error.message;
@@ -1187,7 +1299,7 @@ form.addEventListener('submit', async event => {
     if (signal.aborted) return;
     controller.abort();
     if (displayedCriteria) {
-      extraStatus.textContent = 'Recherche arrêtée après 10 secondes · Résultats reçus';
+      extraStatus.textContent = 'Recherche arrêtée après 10 secondes · Résultats partiels';
       extraStatus.hidden = false;
     } else {
       status.textContent = 'Aucun voyage reçu dans la limite de 10 secondes.';
@@ -1264,7 +1376,7 @@ async function loadLegGeometry(leg) {
     sameStation(other.to,leg.to) && journeyKey([other]) === key)?.legGeometry?.points;
 }
 
-function showJourney(legs) {
+function showJourney(legs,sections,fit = true) {
   const drawing = ++mapDrawing;
   const notice = el('map-status');
   let pending = 0;
@@ -1289,9 +1401,16 @@ function showJourney(legs) {
     document.addEventListener('keydown',event => {
       if (event.key === 'Escape' && !journeyPanel.hidden) releaseDrag();
     });
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    const basemap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
       maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-    }).addTo(map);
+    });
+    // Recouvrir les jointures visibles quand le navigateur arrondit les bords des tuiles.
+    basemap.on('tileloadstart',({tile}) => {
+      const size = basemap.getTileSize();
+      tile.style.width = (size.x + 1) + 'px';
+      tile.style.height = (size.y + 1) + 'px';
+    });
+    basemap.addTo(map);
     mapData = L.featureGroup().addTo(map);
   }
   map.invalidateSize();
@@ -1310,34 +1429,68 @@ function showJourney(legs) {
     stationText(caption,place,name => prefix + name);
     marker.bindTooltip(caption);
   }
-  function drawGeometry(points,color) {
+  function drawGeometry(points,sections) {
     let geometry;
     try { geometry = decode(points || ''); } catch { return false; }
     if (geometry.length < 2) return false;
-    L.polyline(geometry,{color,weight:4,interactive:false}).addTo(mapData);
+    const draw = (path,color) => L.polyline(path,{color,weight:4,interactive:false}).addTo(mapData);
+    if (sections.length === 1) {
+      draw(geometry,sections[0].color);
+      return true;
+    }
+    const crs = L.CRS.EPSG3857;
+    const projected = geometry.map(position => crs.project(L.latLng(position)));
+    let start = 1;
+    let lastPoint = projected[0];
+    for (const {color,until} of sections) {
+      if (!until) {
+        draw([crs.unproject(lastPoint),...geometry.slice(start)],color);
+        break;
+      }
+      const target = crs.project(L.latLng(until.lat,until.lon));
+      let closest, end = start, distance = Infinity;
+      for (let index = start; index < projected.length; index++) {
+        const before = index === start ? lastPoint : projected[index - 1];
+        const snapped = L.LineUtil.closestPointOnSegment(target,before,projected[index]);
+        const gap = snapped.distanceTo(target);
+        if (gap >= distance) continue;
+        closest = snapped;
+        end = index;
+        distance = gap;
+      }
+      if (!closest) continue;
+      draw([crs.unproject(lastPoint),...geometry.slice(start,end),crs.unproject(closest)],color);
+      start = end;
+      lastPoint = closest;
+    }
     return true;
   }
   for (const [i,leg] of legs.entries()) {
     const change = i > 0 && !leg.interlineWithPreviousLeg;
-    const color = rideColor(i);
-    for (const stop of leg.intermediateStops || []) point(stop,'',false,color);
-    if (!drawGeometry(leg.legGeometry?.points,color)) {
+    const parts = sections[i];
+    let partIndex = 0;
+    for (const stop of leg.intermediateStops || []) {
+      const cut = stop === parts[partIndex].until;
+      if (cut) partIndex++;
+      point(stop,cut ? 'Billets séparés à ' : '',cut,parts[partIndex].color);
+    }
+    if (!drawGeometry(leg.legGeometry?.points,parts)) {
       if (leg.geometryItineraryId) {
         pending++;
         loadLegGeometry(leg).then(points => {
           if (drawing !== mapDrawing || journeyPanel.hidden) return;
           pending--;
-          if (!drawGeometry(points,color)) missing++;
+          if (!drawGeometry(points,parts)) missing++;
           updateNotice();
         });
       } else missing++;
     }
-    point(leg.from,change ? 'Corresp. · ' : '',true,color);
-    point(leg.to,'',true,color);
-    if (change && overnightTransfer(legs[i - 1],leg)) point(legs[i - 1].to,'Nuit à ',true,color,true);
+    point(leg.from,change ? 'Corresp. · ' : '',true,parts[0].color);
+    point(leg.to,'',true,parts.at(-1).color);
+    if (change && overnightTransfer(legs[i - 1],leg)) point(legs[i - 1].to,'Nuit à ',true,parts[0].color,true);
   }
   updateNotice();
-  if (mapData.getBounds().isValid()) map.fitBounds(mapData.getBounds(),{padding:[24,24],maxZoom:13});
+  if (fit && mapData.getBounds().isValid()) map.fitBounds(mapData.getBounds(),{padding:[24,24],maxZoom:13});
 }
 
 function restoreSearchForm(previousComparison) {
