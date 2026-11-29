@@ -13,7 +13,7 @@
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
 <link rel="stylesheet" href="style.css?v=102">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=113"></script>
+<script type="module" src="app.js?v=114"></script>
 </head>
 <body>
 <header>
@@ -31,10 +31,12 @@
       </div>
       <details id="sync-panel" hidden>
         <summary>Synchronisation entre appareils</summary>
-        <div id="sync-login">
-          <label>Clé de cet appareil <input id="sync-key" type="password" autocomplete="off" spellcheck="false"></label>
-          <button id="sync-connect" type="button">Connecter</button>
-        </div>
+        <form id="sync-login" method="post">
+          <label>Mot de passe de synchronisation
+            <input id="sync-key" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required>
+          </label>
+          <button id="sync-connect" type="submit">Connecter</button>
+        </form>
         <button id="sync-disconnect" type="button" hidden>Déconnecter cet appareil</button>
         <p id="sync-status" role="status"></p>
         <div id="sync-choices"></div>

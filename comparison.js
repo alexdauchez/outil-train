@@ -1,5 +1,5 @@
 import trainlineStations from './vendor/trainline-stations.js?v=3';
-import {setupSync} from './sync.js?v=1';
+import {setupSync} from './sync.js?v=2';
 import {openResearchHistory, readResearchHistory, writeResearchHistory, searchIdentity, readResearchBackup, validResearch} from './research-history.js?v=4';
 
 const priceFormat = new Intl.NumberFormat('fr-FR', {style:'currency',currency:'EUR'});

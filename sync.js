@@ -50,7 +50,8 @@ async function fingerprint(value) {
 export function setupSync({collect,apply,describe}) {
   const panel = document.getElementById('sync-panel');
   const status = document.getElementById('sync-status');
-  const keyInput = document.getElementById('sync-key');
+  const login = document.getElementById('sync-login');
+  const passwordInput = document.getElementById('sync-key');
   const choices = document.getElementById('sync-choices');
   const keyName = prefix + 'access';
   let database, timer, busy = false, again = false, recover = true;
@@ -62,7 +63,7 @@ export function setupSync({collect,apply,describe}) {
   const stampKey = id => prefix + 'edit:' + id;
   const report = message => { status.textContent = message; };
   const configure = () => {
-    document.getElementById('sync-login').hidden = enabled();
+    login.hidden = enabled();
     document.getElementById('sync-disconnect').hidden = !enabled();
   };
   let idleRevision;
@@ -131,7 +132,7 @@ export function setupSync({collect,apply,describe}) {
     try {
       const response = await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Outil-Train-Key':token},
         credentials:'omit',cache:'no-store',signal:controller.signal,body:JSON.stringify({since,changes})});
-      if (response.status === 401) throw Error('Clé refusée. Déconnecter cet appareil pour saisir sa clé.');
+      if (response.status === 401) throw Error('Mot de passe refusé. Déconnecter cet appareil pour le ressaisir.');
       if (!response.ok) throw Error('Synchro indisponible (HTTP ' + response.status + ').');
       result = await response.json();
       if (result.version !== 1 || !Array.isArray(result.fields)) throw Error('Réponse de synchro inconnue.');
@@ -215,7 +216,7 @@ export function setupSync({collect,apply,describe}) {
       await navigator.locks.request(prefix,() => exchange(idle));
     } catch (error) {
       idleRevision = undefined;
-      report(error.message?.startsWith('Clé refusée') ? error.message : 'Synchro en attente. Les données restent sur cet appareil.');
+      report(error.message?.startsWith('Mot de passe refusé') ? error.message : 'Synchro en attente. Les données restent sur cet appareil.');
     } finally {
       busy=false;
       const retrySoon=again;
@@ -223,14 +224,19 @@ export function setupSync({collect,apply,describe}) {
       if (retrySoon || !document.hidden) schedule(retrySoon ? 250 : 30000,!retrySoon);
     }
   }
-  document.getElementById('sync-connect').onclick = () => {
-    if (!keyInput.value.trim()) {keyInput.focus(); return;}
-    localStorage.setItem(keyName,keyInput.value.trim());
-    keyInput.value='';
+  login.addEventListener('submit',event => {
+    event.preventDefault();
+    const password = passwordInput.value.trim();
+    if (!password) {
+      passwordInput.focus();
+      return;
+    }
+    localStorage.setItem(keyName,password);
+    passwordInput.value = '';
     configure();
     report('Synchronisation…');
     schedule(0);
-  };
+  });
   document.getElementById('sync-disconnect').onclick = () => {
     localStorage.removeItem(keyName);
     clearTimeout(timer);
