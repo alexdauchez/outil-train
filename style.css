@@ -9,6 +9,7 @@
   --control: #111115;
   --summary-bg: #303034;
   --fare-accent: #f4d58a;
+  --search-section-gap: .75rem;
   --night-background: #582137;
 }
 * { box-sizing: border-box; }
@@ -32,7 +33,8 @@ h1 { letter-spacing: -.045em; font-size: clamp(1.8rem,4vw,2.7rem); margin: 0; }
 .research-night { display: inline-block; color: #c86e87; margin-inline-start: .25em; }
 .history-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 form, #stations { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; background: var(--card); padding: .9rem; border-radius: .6rem; }
-#stations { margin-top: .75rem; background: #263238; color: #c6e0e8; border: 1px solid #46626d; }
+#stations, #add-directs { --station-panel-border: #46626d; background: #263238; color: #c6e0e8; }
+#stations { margin-block-start: var(--search-section-gap); border: 1px solid var(--station-panel-border); }
 #stations h2 { flex-basis: 100%; margin: 0; font-size: .96rem; }
 #stations select { background: #172329; color: inherit; }
 #search .station-query, #comparison-relation { color: var(--fare-accent); }
@@ -128,11 +130,15 @@ button:disabled { opacity: .6; cursor: wait; }
   --ticket-columns: minmax(0,1fr) var(--fare-size);
   margin-bottom: .9rem;
 }
-#direct-action { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
+#direct-action { margin-block-start: var(--search-section-gap); display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
 #direct-action[hidden] { display: none; }
+#add-directs { box-shadow: inset 0 0 0 1px var(--station-panel-border); }
 #direct-status { font-size: .87rem; }
 #direct-status:empty { display: none; }
-#comparison-more { margin-bottom: .35rem; }
+#comparison-list-controls { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .85rem; }
+#comparison-list-controls:has(> :not([hidden])) { margin-bottom: .45rem; }
+#comparison-results { margin: .2rem .28rem 0; color: var(--fare-accent); font-size: .85rem; }
+#comparison-results:empty { display: none; }
 #comparison-header {
   position: sticky;
   top: env(safe-area-inset-top, 0px);
@@ -142,6 +148,45 @@ button:disabled { opacity: .6; cursor: wait; }
   background: var(--page);
 }
 #clear-results { float: right; }
+#comparison-dismissed { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; padding-inline: .28rem; font-size: .85rem; }
+#undo-dismiss-journey { min-height: 1.75rem; }
+:is(#comparison-dismissed-count, #undo-dismiss-journey) { color: #c2c2c6; font-size: 1rem; font-style: italic; }
+#comparison-dismissed-count { display: block; }
+#comparison-dismissed-count::-webkit-details-marker { display: none; }
+#comparison-dismissed-list {
+  position: absolute;
+  z-index: 2;
+  inset: auto auto 100% 0;
+  width: min(100%, 31rem);
+  max-height: 40vh;
+  overflow: auto;
+  margin: 0;
+  padding: .4rem .65rem;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--summary-bg);
+  border-radius: .45rem;
+  box-shadow: 0 .35rem .9rem #0006;
+}
+#comparison-dismissed-list li { padding: .38rem 0; }
+#comparison-dismissed-list li + li { border-top: 1px solid var(--summary-bg); }
+.dismissed-station { color: #cfcfd2; }
+.dismissed-times { color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.restore-dismissed-journey { font-weight: 750; }
+.open-dismissed-journey {
+  max-width: 100%;
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.open-dismissed-journey:focus-visible {
+  outline: 1px solid var(--fare-accent);
+  outline-offset: 2px;
+  text-decoration: none;
+}
 #comparison-title {
   margin: 0;
   font-size: 1.35rem;
@@ -243,6 +288,18 @@ button:disabled { opacity: .6; cursor: wait; }
 #comparison .comparison-card td:first-child { padding-left: var(--card-inset); }
 #comparison .comparison-card td:last-child { padding-right: var(--card-inset); }
 #comparison .comparison-summary td { background: var(--summary-bg); vertical-align: middle; }
+#comparison .comparison-card .comparison-summary .metrics-column {
+  position: relative;
+  padding-inline-end: 2.65rem;
+}
+.journey-dismiss {
+  position: absolute;
+  inset: .1rem .1rem auto auto;
+  width: 2.5rem;
+  height: 2.5rem;
+  color: #fff;
+}
+.comparison-summary .route-summary-line { flex-wrap: wrap; justify-content: center; }
 #comparison .comparison-summary td:first-child { border-top-left-radius: .6rem; }
 #comparison .comparison-summary td:last-child { border-top-right-radius: .6rem; }
 #comparison .comparison-card tr:last-child td:first-child { border-bottom-left-radius: .6rem; }
@@ -356,8 +413,12 @@ button:disabled { opacity: .6; cursor: wait; }
 .fare-note { width: 100%; min-width: 0; text-align: center; font-size: .85em; }
 .fare-note button { min-height: 0; max-width: 100%; padding: 0 .2rem; background: transparent;
   color: #c7c7c7; font: inherit; }
-.fare-note button:not(.is-written) { font-style: italic; text-decoration-line: underline;
-  text-decoration-style: dotted; text-underline-offset: .18em; }
+.fare-note button:not(.is-written) { font-style: italic; }
+.fare-note button:not(.is-written), .open-dismissed-journey:hover {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: .18em;
+}
 .fare-note button.is-written { color: var(--fare-accent); text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fare-note button.is-written:focus-visible { background: #f4d58a1a; }
 .fare-note textarea { display: block; width: 100%; padding: .2rem; font: inherit; text-align: center;

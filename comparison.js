@@ -159,6 +159,19 @@ function proposedCuts(legs, choices) {
 }
 
 const defaultSort = {key:'departure',descending:false};
+
+function withDismissals(snapshot,...sources) {
+  const merged = new Map();
+  for (const source of [snapshot.dismissals,...sources]) {
+    for (const [key,entry] of Object.entries(source || {})) {
+      if (typeof entry?.dismissed !== 'boolean' || !Number.isSafeInteger(entry.time) || entry.time < 0) continue;
+      const previous = merged.get(key);
+      if (!previous || entry.time > previous.time || entry.time === previous.time && !entry.dismissed) merged.set(key,entry);
+    }
+  }
+  if (!merged.size) return snapshot;
+  return {...snapshot,dismissals:Object.fromEntries([...merged.keys()].sort().map(key => [key,merged.get(key)]))};
+}
 const visibleLimit = 10;
 const recentLimit = 3;
 
@@ -198,6 +211,12 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   const date = document.getElementById('comparison-date');
   const message = document.getElementById('comparison-message');
   const more = document.getElementById('comparison-more');
+  const listControls = document.getElementById('comparison-list-controls');
+  const dismissedNotice = document.getElementById('comparison-dismissed');
+  const dismissedCount = document.getElementById('comparison-dismissed-count');
+  const dismissedDetails = document.getElementById('comparison-dismissed-details');
+  const dismissedList = document.getElementById('comparison-dismissed-list');
+  const undoDismiss = document.getElementById('undo-dismiss-journey');
   const sortButtons = [...fixedHeader.querySelectorAll('[data-sort]')];
   const detailRow = document.createElement('tr');
   detailRow.className = 'comparison-detail-row';
@@ -225,21 +244,25 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   let expanded = false;
   let revealHidden = false;
   const keptVisible = new Set();
+  let lastDismissed;
+  let restoredForNavigation;
   let historyWork = openResearchHistory().then(async database => {
     for (const record of await readResearchHistory(database)) {
       const entries = record.id.startsWith('recent:') ? recentEntries : historyEntries;
       entries.set(record.id,record);
     }
     updateResearchLists();
+    refreshSyncedDismissals();
     return database;
   }).catch(() => {
     historyNotice('Historique local indisponible.');
     return null;
   });
 
-  new ResizeObserver(() => {
+  function updateHeaderHeight() {
     panel.style.setProperty('--comparison-header-height',fixedHeader.offsetHeight + 'px');
-  }).observe(fixedHeader);
+  }
+  new ResizeObserver(updateHeaderHeight).observe(fixedHeader);
   const shortcutLayout = new ResizeObserver(updateShortcutLayout);
   shortcutLayout.observe(shortcutStrip);
   shortcutLayout.observe(shortcutTrack);
@@ -382,7 +405,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       for (const item of snapshot.entries) merged.set(item.key,item);
       const entries = [...merged.values()];
       const selected = entries.findIndex(item => item.key === snapshot.entries[snapshot.selected]?.key);
-      const record = {id,updated,snapshot:{...snapshot,entries,selected:Math.max(selected,0)}};
+      const record = {id,updated,snapshot:withDismissals({...snapshot,entries,selected:Math.max(selected,0)},
+        historyEntries.get(id)?.snapshot.dismissals)};
       try {
         await writeResearchHistory(database,[record]);
         historyEntries.set(id,record);
@@ -414,13 +438,24 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       const previous = fields.get(field);
       const entries = new Map(record.snapshot.entries.map(item => [item.key,item]));
       for (const item of previous?.snapshot.entries || []) if (!entries.has(item.key)) entries.set(item.key,item);
-      fields.set(field,{...record,id,snapshot:{...record.snapshot,entries:[...entries.values()]}});
+      const snapshot = withDismissals({...record.snapshot,entries:[...entries.values()]},previous?.snapshot.dismissals);
+      fields.set(field,{...record,id,snapshot});
     }
     for (const [group,suffix] of Object.entries(storageNames)) {
       for (const [key,value] of Object.entries(readLocal(storageKey+suffix) || {})) fields.set(JSON.stringify([group,key]),value);
     }
     return fields;
   }
+  function refreshSyncedDismissals() {
+    if (!state?.entries.length || panel.hidden) return;
+    const saved = historyEntries.get(searchIdentity(state.search))?.snapshot;
+    const next = withDismissals(state,saved?.dismissals);
+    if (JSON.stringify(state.dismissals) === JSON.stringify(next.dismissals)) return;
+    state = next;
+    save(storageKey,state);
+    applyFilter();
+  }
+
   function refreshSyncedFares() {
     if (!state?.entries.length || panel.hidden) return;
     const active = document.activeElement;
@@ -444,7 +479,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
           if (value === null) removals.push(key,'recent:'+key);
           else {
             if (!validResearch(value.snapshot) || value.id !== searchIdentity(value.snapshot.search) || value.id !== key) throw Error('Historique distant invalide.');
-            writes.push(value);
+            writes.push({...value,snapshot:withDismissals(value.snapshot,current?.snapshot.dismissals)});
           }
         } else {
           if (!Object.hasOwn(groups,group) || !key.startsWith('[')) throw Error('Champ distant invalide.');
@@ -472,6 +507,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       const latest = readLocal(storageKey);
       if (latest && removals.includes(searchIdentity(latest.search))) save(storageKey,null);
       updateResearchLists();
+      refreshSyncedDismissals();
       if (maps.size) refreshSyncedFares();
       return db;
     });
@@ -669,7 +705,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     input.className = 'fare button-outline';
     input.inputMode = 'decimal';
     input.placeholder = full ? '€€' : '€';
-    const label = full ? 'Tarif du billet entier en euros' : 'Tarif de cette partie du voyage en euros';
+    const label = full ? 'Tarif du billet entier en euros' : 'Tarif de cette partie du trajet en euros';
     input.setAttribute('aria-label',label + ' · ' + relation);
     input.value = prices[key] || '';
     const display = node('span','',field);
@@ -955,6 +991,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     choose.addEventListener('change',() => {
       const index = Number(choose.value);
       select(index);
+      updateShortcuts();
       goToJourney(index);
     });
     first.arrivalGroup = group;
@@ -983,14 +1020,25 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
         if (key) { candidates.push(indexes); sameRides.set(key,candidates); }
       }
     }
-    const links = groups.map(indexes => indexes.length > 1 ? groupedShortcut(indexes) : rowNodes[indexes[0]].shortcut);
+    const complete = [];
+    const others = [];
+    for (const indexes of groups) {
+      const first = rowNodes[indexes[0]].shortcut;
+      const link = indexes.length > 1 ? groupedShortcut(indexes) : first;
+      const shortcut = link === first ? first : link.querySelector('.journey-shortcut');
+      const fare = shortcut.getAttribute('data-complete-fare');
+      if (fare === null) others.push(link);
+      else complete.push({link,price:Number(fare)});
+    }
+    complete.sort((a,b) => a.price - b.price);
+    const links = [...complete.map(({link}) => link),...others];
     shortcutStrip.hidden = !links.length;
     const {children} = shortcutTrack;
     if (children.length === links.length && links.every((link,index) => children[index] === link)) return;
     const focused = document.activeElement;
     const left = shortcuts.scrollLeft;
     shortcutTrack.replaceChildren(...links);
-    if (links.includes(focused)) focused.focus({preventScroll:true});
+    if (links.some(link => link.contains(focused))) focused.focus({preventScroll:true});
     shortcuts.scrollLeft = left;
     updateShortcutLayout();
   }
@@ -1073,12 +1121,15 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       const amount = price ?? (count ? sum : state.entries[index].pending ? storedPrice(fullKey(state.entries[index])) : null);
       const formatted = amount === null ? '' : shortcutPriceFormat.format(amount / 100);
       const partial = price === null && amount !== null;
+      if (price === null) row.shortcut.removeAttribute('data-complete-fare');
+      else row.shortcut.setAttribute('data-complete-fare',price);
       row.shortcutFare.hidden = amount === null;
       row.shortcutFare.textContent = partial ? '(' + formatted + ')' : formatted;
       updateArrivalOption(index);
       row.shortcut.setAttribute('aria-label',row.shortcutLabel + (formatted ? ' · ' + (partial ? 'Tarif partiel ' : 'Tarif ') + formatted : ''));
       row.refreshRecap();
     }
+    updateShortcuts();
   }
 
   function setCuts(item,row,keys,focusChoice) {
@@ -1124,7 +1175,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       return;
     }
     if (!selected && item.overnightOrigin?.cut === choice.key) {
-      button.title = 'Revenir au voyage avec nuit sur place';
+      button.title = 'Revenir au trajet avec nuit sur place';
       button.addEventListener('click', () => restoreOvernight(item,row,choice));
       return;
     }
@@ -1866,9 +1917,14 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
   }
 
   function applyFilter() {
+    const dismissedItems = state.entries.filter(item => state.dismissals?.[item.key]?.dismissed);
+    const dismissedJourneys = new Set(dismissedItems.map(item => item.key));
+    const restoredIndex = dismissedJourneys.has(restoredForNavigation)
+      ? -1 : state.entries.findIndex(item => item.key === restoredForNavigation);
     const candidates = [];
     const priced = new Set();
     for (const [index,item] of state.entries.entries()) {
+      if (dismissedJourneys.has(item.key)) continue;
       if (storedPrice(fullKey(item)) !== null || pricedTickets(rowNodes[index]).length) priced.add(index);
       const shows = item.alternative || item.legs.some(leg => leg.manual) || matchesMode(item.legs,state.filter) &&
         (!state.direct || rowNodes[index].changes === 0 || item.alternativeVia);
@@ -1887,17 +1943,23 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
           (alternative.minutes < item.minutes || changes < row.changes);
       });
     }));
+    if (restoredIndex >= 0) {
+      matching.add(restoredIndex);
+      if (!candidates.includes(restoredIndex)) candidates.push(restoredIndex);
+    }
     const ordered = orderedIndexes.filter(index => matching.has(index));
-    const firstResults = ordered.filter((index,position) => position < visibleLimit || priced.has(index) || state.entries[index].alternative ||
+    const firstResults = ordered.filter((index,position) => position < visibleLimit || index === restoredIndex || priced.has(index) || state.entries[index].alternative ||
       keptVisible.has(index) || hasNotes(state.entries[index],rowNodes[index]));
     const visible = expanded ? ordered : firstResults;
     const visibleSet = new Set(visible);
-    rowNodes.forEach((row,index) => { row.card.hidden = !visibleSet.has(index) && (!revealHidden || matching.has(index)); });
-    updateShortcuts();
+    rowNodes.forEach((row,index) => {
+      row.card.hidden = dismissedJourneys.has(state.entries[index].key) ||
+        !visibleSet.has(index) && (!revealHidden || matching.has(index));
+    });
     const remaining = ordered.length - firstResults.length;
     more.hidden = remaining <= 0;
-    more.textContent = expanded ? (firstResults.length === visibleLimit ? 'Afficher les ' + visibleLimit + ' premiers' : 'Replier les autres voyages')
-      : 'Afficher ' + remaining + (remaining === 1 ? ' autre voyage' : ' autres voyages');
+    more.textContent = expanded ? 'Replier la liste'
+      : 'Afficher ' + remaining + (remaining === 1 ? ' trajet de plus' : ' trajets de plus');
     more.setAttribute('aria-expanded',expanded);
     const fastest = Math.min(...visible.filter(index => !state.entries[index].pending).map(index => state.entries[index].minutes));
     rowNodes.forEach((row,index) => {
@@ -1906,14 +1968,106 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     showSelection(rowNodes[state.selected]?.card.hidden === false ? state.selected : visible[0]);
     showOpenDetail();
     updatePriceLabels();
-    onFilter({visible:visible.length,matched:ordered.length,total:state.entries.length,
-      excluded:state.entries.length - candidates.length,revealed:revealHidden,mode:state.filter,direct:state.direct,
+    updateDismissedList(dismissedItems);
+    const dismissed = dismissedItems.length;
+    const total = state.entries.length - dismissed;
+    const shown = revealHidden ? visible.length + total - ordered.length : visible.length;
+    onFilter({visible:shown,matched:ordered.length,total,dismissed,
+      excluded:total - candidates.length,revealed:revealHidden,mode:state.filter,direct:state.direct,
       sleeperOnly:state.search.sleeperOnly});
+    if (expanded && remaining) return ordered.find(index => !firstResults.includes(index));
   }
 
-  more.addEventListener('click', () => {
-    expanded = !expanded;
+  function updateDismissedList(items) {
+    items.sort((a,b) => state.dismissals[b.key].time - state.dismissals[a.key].time);
+    lastDismissed = items[0]?.key;
+    dismissedNotice.hidden = !items.length;
+    if (!items.length) dismissedDetails.open = false;
+    const label = items.length + (items.length === 1 ? ' proposition écartée' : ' propositions écartées');
+    if (dismissedCount.textContent !== label) dismissedCount.textContent = label;
+    const previous = [...dismissedList.children];
+    if (previous.length === items.length && items.every((item,index) => previous[index].dataset.key === item.key)) return;
+    dismissedList.replaceChildren();
+    for (const item of items) {
+      const line = node('li','',dismissedList);
+      line.dataset.key = item.key;
+      const [departure,arrival] = item.times.split(' → ');
+      const open = node('button','',line);
+      open.type = 'button';
+      open.className = 'open-dismissed-journey';
+      open.title = 'Rétablir et voir le trajet';
+      node('span',stationName(item.legs[0].from),open).className = 'dismissed-station';
+      open.append(' ');
+      const times = node('span','',open);
+      times.className = 'dismissed-times';
+      node('strong',departure,times);
+      times.append(' · ');
+      node('strong',arrival,times);
+      open.append(' ');
+      node('span',stationName(item.legs.at(-1).to),open).className = 'dismissed-station';
+      open.setAttribute('aria-label','Rétablir et voir le trajet · ' + open.textContent);
+      open.addEventListener('click', event => {
+        const index = state.entries.findIndex(entry => entry.key === item.key);
+        if (index < 0) return;
+        dismissedDetails.open = false;
+        restoredForNavigation = item.key;
+        changeDismissal(item.key,false);
+        updateHeaderHeight();
+        goToJourney(index,event.detail === 0);
+      });
+      line.append(' · ');
+      const restore = node('button','Rétablir',line);
+      restore.type = 'button';
+      restore.className = 'hidden-journeys-toggle restore-dismissed-journey';
+      restore.setAttribute('aria-label','Rétablir la proposition ' + item.times);
+      restore.addEventListener('click',() => restoreDismissed(item.key,restore));
+    }
+  }
+
+  function changeDismissal(key,dismissed) {
+    if (dismissed && restoredForNavigation === key) restoredForNavigation = undefined;
+    const previous = Math.max(state.dismissals?.[key]?.time ?? 0,state.dismissals?.[lastDismissed]?.time ?? 0);
+    const time = Math.max(Date.now(),previous + 1);
+    state.dismissals = {...state.dismissals,[key]:{dismissed,time}};
+    save(storageKey,state);
+    remember();
     applyFilter();
+  }
+
+  function restoreDismissed(key,control) {
+    const restoreFocus = document.activeElement === control;
+    const previousTop = listControls.getBoundingClientRect().top;
+    changeDismissal(key,false);
+    window.scrollBy(0,listControls.getBoundingClientRect().top - previousTop);
+    if (!restoreFocus) return;
+    if (lastDismissed) {
+      if (control !== undoDismiss) dismissedCount.focus({preventScroll:true});
+      return;
+    }
+    const index = visibleEntry(key);
+    const nextFocus = index < 0 ? sortButtons[0] : rowNodes[index].card.querySelector('.journey-dismiss');
+    nextFocus.focus({preventScroll:true});
+  }
+
+  undoDismiss.addEventListener('click',() => {
+    if (lastDismissed) restoreDismissed(lastDismissed,undoDismiss);
+  });
+  document.addEventListener('pointerdown',event => {
+    if (dismissedDetails.open && !dismissedDetails.contains(event.target)) dismissedDetails.open = false;
+  });
+  dismissedDetails.addEventListener('keydown',event => {
+    if (event.key !== 'Escape' || !dismissedDetails.open) return;
+    dismissedDetails.open = false;
+    dismissedCount.focus({preventScroll:true});
+  });
+
+  more.addEventListener('click', event => {
+    expanded = !expanded;
+    const firstNew = applyFilter();
+    if (firstNew === undefined) return;
+    const row = rowNodes[firstNew];
+    row.element.scrollIntoView({block:'start'});
+    if (event.detail === 0) row.choose.focus({preventScroll:true});
   });
 
   function updateTitle() {
@@ -1954,7 +2108,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     choose.type = 'button';
     choose.className = 'journey-pick';
     choose.setAttribute('aria-controls','journey');
-    choose.setAttribute('aria-label',item.times + ' · Carte du voyage');
+    choose.setAttribute('aria-label',item.times + ' · Carte du trajet');
     choose.addEventListener('click', () => toggleDetail(index));
     node('div',item.category,voyage).className = 'journey-category';
     const alternativeLabel = node('small',item.alternativeVia ? 'Alternative via ' + item.alternativeVia : 'Alternative',voyage);
@@ -1966,6 +2120,21 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     lowest.className = 'comparison-note';
     const metricsCell = node('td','',row);
     metricsCell.className = 'metrics-column';
+    const dismiss = node('button','×',metricsCell);
+    dismiss.type = 'button';
+    dismiss.className = 'research-remove journey-dismiss';
+    dismiss.setAttribute('aria-label','Écarter le trajet ' + item.times);
+    dismiss.title = 'Écarter ce trajet';
+    dismiss.addEventListener('click',() => {
+      const focused = document.activeElement === dismiss;
+      changeDismissal(item.key,true);
+      if (!focused) return;
+      const position = orderedIndexes.indexOf(index);
+      const adjacent = [...orderedIndexes.slice(position+1),...orderedIndexes.slice(0,position).reverse()]
+        .find(other => !rowNodes[other].card.hidden);
+      const nextFocus = adjacent === undefined ? dismissedCount : rowNodes[adjacent].card.querySelector('.journey-dismiss');
+      nextFocus.focus({preventScroll:adjacent !== undefined});
+    });
     const metrics = node('div','',metricsCell);
     metrics.className = 'journey-metrics';
     const summaryLine = node('div','',metrics);
@@ -1998,7 +2167,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     summary.className = 'ticket-summary';
     const tools = node('div','',summary);
     tools.className = 'journey-tools';
-    const mapButton = node('button','Carte du voyage',tools);
+    const mapButton = node('button','Carte du trajet',tools);
     mapButton.type = 'button';
     mapButton.className = 'journey-map-toggle';
     mapButton.setAttribute('aria-controls','journey');
@@ -2159,6 +2328,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
 
   function restoreSnapshot(saved) {
     if (!validResearch(saved)) return null;
+    restoredForNavigation = undefined;
+    dismissedDetails.open = false;
     expanded = false;
     revealHidden = false;
     const minimum = saved.search.minTransfer ?? defaultMinimumTransfer;
@@ -2172,7 +2343,8 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       : saved.notice;
     const filter = ['regional','classic'].includes(saved.filter) ? saved.filter : 'all';
     const direct = Boolean(saved.direct ?? saved.search.direct);
-    state = {...saved,entries,selected,filter,direct,notice};
+    state = withDismissals({...saved,entries,selected,filter,direct,notice},
+      historyEntries.get(searchIdentity(saved.search))?.snapshot.dismissals);
     if (state.sort && !sortButtons.some(button => button.dataset.sort === state.sort.key)) delete state.sort;
     render();
     return {...state.search,mode:filter,direct,departureZone:entries[0]?.legs[0]?.from.tz};
@@ -2195,10 +2367,13 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       save(storageKey,null);
     },
     show(entries, search, filter, direct, notice) {
+      restoredForNavigation = undefined;
+      dismissedDetails.open = false;
       removedSearches.delete(searchIdentity(search));
       expanded = false;
       revealHidden = false;
-      state = {entries, search, filter, direct, notice, selected:0,sort:defaultSort};
+      state = withDismissals({entries, search, filter, direct, notice, selected:0,sort:defaultSort},
+        historyEntries.get(searchIdentity(search))?.snapshot.dismissals);
       render();
       if (entries.length) {
         save(storageKey,state);
@@ -2209,6 +2384,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     addDirects:entries => addEntries(entries,state.notice,true),
     filter(mode,direct) {
       if (panel.hidden || (state.filter === mode && state.direct === direct)) return;
+      restoredForNavigation = undefined;
       state.filter = mode;
       state.direct = direct;
       expanded = false;
@@ -2217,6 +2393,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
       if (state.entries.length) save(storageKey,state);
     },
     toggleHidden() {
+      restoredForNavigation = undefined;
       revealHidden = !revealHidden;
       applyFilter();
     },

@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=102">
+<link rel="stylesheet" href="style.css?v=110">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=115"></script>
+<script type="module" src="app.js?v=123"></script>
 </head>
 <body>
 <header>
@@ -59,9 +59,9 @@
     </div>
   </div>
   <div class="date-picker">
-    <input id="day" type="date" aria-label="Date du voyage" required>
+    <input id="day" type="date" aria-label="Date du trajet" required>
     <button id="date-trigger" type="button" aria-expanded="false" aria-controls="calendar" hidden></button>
-    <div id="calendar" class="calendar" role="group" aria-label="Calendrier du voyage" hidden>
+    <div id="calendar" class="calendar" role="group" aria-label="Calendrier du trajet" hidden>
       <div class="calendar-header">
         <button id="calendar-previous" type="button" aria-label="Mois précédent">‹</button>
         <strong id="calendar-month" aria-live="polite"></strong>
@@ -112,7 +112,7 @@
 <div id="stations" role="group" aria-labelledby="stations-title" hidden></div>
 <p id="status" role="status"></p>
 <p id="search-more" role="status" hidden></p>
-<section id="comparison" aria-label="Comparaison des voyages" hidden>
+<section id="comparison" aria-label="Comparaison des trajets" hidden>
   <div id="direct-action" hidden>
     <button id="add-directs" type="button" aria-controls="comparison-table">Ajouter les directs</button>
     <span id="direct-status" role="status"></span>
@@ -125,27 +125,37 @@
     </h2>
     <div class="journey-shortcut-strip" hidden>
       <button type="button" class="journey-shortcut-scroll-left" aria-label="Défiler vers la gauche" aria-controls="journey-shortcuts" hidden></button>
-      <nav id="journey-shortcuts" aria-label="Accéder aux horaires des voyages">
+      <nav id="journey-shortcuts" aria-label="Accéder aux horaires des trajets">
         <div class="journey-shortcut-track"></div>
       </nav>
       <button type="button" class="journey-shortcut-scroll-right" aria-label="Défiler vers la droite" aria-controls="journey-shortcuts" hidden></button>
     </div>
-    <div class="comparison-sorts" role="group" aria-label="Trier les voyages" aria-controls="comparison-table journey-shortcuts">
-      <button type="button" class="comparison-sort" data-sort="departure">Voyage <span aria-hidden="true">▲</span></button>
+    <p id="comparison-results" role="status"></p>
+    <div class="comparison-sorts" role="group" aria-label="Trier les trajets" aria-controls="comparison-table journey-shortcuts">
+      <button type="button" class="comparison-sort" data-sort="departure">Départ <span aria-hidden="true">▲</span></button>
       <button type="button" class="comparison-sort" data-sort="duration">Durée <span aria-hidden="true">▲</span></button>
       <button type="button" class="comparison-sort" data-sort="changes" aria-label="Correspondances">Corresp. <span aria-hidden="true">▲</span></button>
       <button type="button" class="comparison-sort" data-sort="trainline">Tarif <span aria-hidden="true">▲</span></button>
     </div>
   </div>
-  <button id="comparison-more" type="button" aria-controls="comparison-table" hidden></button>
   <table id="comparison-table">
     <colgroup><col><col class="fare-track"></colgroup>
   </table>
   <p id="comparison-message" role="status" hidden></p>
+  <div id="comparison-list-controls">
+    <button id="comparison-more" type="button" aria-controls="comparison-table" hidden></button>
+    <div id="comparison-dismissed" hidden>
+      <details id="comparison-dismissed-details">
+        <summary id="comparison-dismissed-count" class="hidden-journeys-toggle"></summary>
+        <ul id="comparison-dismissed-list" aria-label="Propositions écartées"></ul>
+      </details>
+      <button id="undo-dismiss-journey" class="hidden-journeys-toggle" type="button" aria-controls="comparison-table journey-shortcuts">Annuler la dernière</button>
+    </div>
+  </div>
 </section>
 <div id="journey-home">
   <div id="journey" hidden>
-    <div id="map" role="region" aria-label="Carte du voyage"></div>
+    <div id="map" role="region" aria-label="Carte du trajet"></div>
     <p id="map-status" role="status" hidden></p>
   </div>
 </div>

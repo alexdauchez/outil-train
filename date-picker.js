@@ -63,7 +63,7 @@ export function createDatePicker(input, getToday) {
   function sync() {
     const key = input.value || getToday();
     trigger.textContent = key.split('-').reverse().join('/');
-    trigger.setAttribute('aria-label','Date du voyage, ' + fullDate.format(new Date(key)));
+    trigger.setAttribute('aria-label','Date du trajet, ' + fullDate.format(new Date(key)));
     if (!popup.hidden) renderDays();
   }
 

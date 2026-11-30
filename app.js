@@ -1,12 +1,13 @@
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=88';
-import {createDatePicker} from './date-picker.js?v=2';
+import {createComparison, upperFirst} from './comparison.js?v=96';
+import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';
 const el = id => document.getElementById(id);
 const form = el('search');
 const railModes = [...form.querySelectorAll('input[name="rail-mode"]')];
 const status = el('status');
+const comparisonResults = el('comparison-results');
 const hiddenJourneysButton = document.createElement('button');
 hiddenJourneysButton.type = 'button';
 hiddenJourneysButton.className = 'hidden-journeys-toggle';
@@ -24,7 +25,7 @@ const placeFields = [el('from'),el('to'),viaField];
 
 const tabControls = 'a, button, input, select, summary, textarea, [tabindex]';
 const tabFields = ':is(#search, .alternative-form) input:not([type=checkbox], [type=radio]), ' +
-  '#date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input, .manual-number, .arrival-shortcut select';
+  '#date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input, .manual-number, .arrival-shortcut select, .journey-dismiss, #undo-dismiss-journey, #comparison-dismissed-count, .restore-dismissed-journey, .open-dismissed-journey, #comparison-more, #comparison-results button';
 function restrictTabStops() {
   for (const control of document.querySelectorAll(tabControls)) {
     if (control.getAttribute('tabindex') !== '-1' && !control.matches(tabFields)) control.tabIndex = -1;
@@ -176,38 +177,31 @@ const comparison = createComparison({node, localDateTime, stationName, stationTe
   matchesMode:(legs,mode) => mode === 'all' || railOnly({legs},searchModes[mode].modes),
   currentDay:(zone) => localDateTime(new Date(),zone).day,
   meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch:restoreSearchForm,
-  onFilter({visible,matched,total,excluded,revealed,mode,direct,sleeperOnly}) {
-    if (visible === total) {
+  onFilter({visible,matched,total,dismissed,excluded,revealed,mode,direct,sleeperOnly}) {
+    if (!total && !dismissed) {
       const preferences = [sleeperOnly && 'couchettes',direct && 'direct',mode === 'classic' && 'sans grande vitesse',
         mode === 'regional' && 'régional'].filter(Boolean);
-      status.textContent = !total && preferences.length
+      comparisonResults.textContent = preferences.length
         ? 'Transitous n’a renvoyé aucun trajet ' + preferences.join(' et ') + ' pour cette recherche.'
-        : journeyCount(total);
+        : 'Aucun trajet ferroviaire trouvé pour cette recherche.';
       return;
     }
     const hidden = total - matched;
-    const filters = [mode !== 'all' ? searchModes[mode].label : '',direct ? 'Direct' : ''].filter(Boolean);
-    const activeFilters = (filters.length > 1 ? 'les filtres ' : 'le filtre ') + filters.join(' et ');
-    const empty = ['Aucun voyage',mode === 'regional' ? 'régional' : '',direct ? 'direct' : '',
-      mode === 'classic' ? 'sans grande vitesse' : ''].filter(Boolean).join(' ');
-    const count = visible ? visible + (visible === 1 ? ' voyage' : ' voyages') : empty;
     const focused = document.activeElement === hiddenJourneysButton;
-    status.replaceChildren(count);
-    if (hidden) {
-      hiddenJourneysButton.textContent = revealed ? 'Masquer ' + hidden + (hidden === 1 ? ' voyage supplémentaire' : ' voyages supplémentaires')
-        : hidden + (hidden === 1 ? ' masqué' : ' masqués');
-      hiddenJourneysButton.setAttribute('aria-expanded',revealed);
-      const parenthesized = !visible && excluded > 0;
-      status.append(parenthesized ? ' (' : ' · ',hiddenJourneysButton);
-      if (excluded > 0) {
-        const reason = excluded < hidden ? ' · dont ' + excluded + ' hors filtre ' + filters.join(' et ')
-          : revealed ? ' · hors filtre ' + filters.join(' et ') : ' par ' + activeFilters;
-        status.append(reason);
-      }
-      if (parenthesized) status.append(')');
-      if (focused) hiddenJourneysButton.focus({preventScroll:true});
-    }
-    status.append(' · Heure locale');
+    comparisonResults.replaceChildren(visible + (visible === 1 ? ' trajet affiché' : ' trajets affichés'));
+    if (!hidden) return;
+    const filters = [mode !== 'all' ? searchModes[mode].label : '',direct ? 'Direct' : ''].filter(Boolean);
+    const filterLabel = (filters.length > 1 ? 'les filtres ' : 'le filtre ') + filters.join(' et ');
+    hiddenJourneysButton.textContent = revealed ? 'Masquer de nouveau'
+      : hidden + (hidden === 1 ? ' masqué' : ' masqués');
+    hiddenJourneysButton.setAttribute('aria-expanded',revealed);
+    comparisonResults.append(' · ',hiddenJourneysButton);
+    if (excluded && (revealed || excluded < hidden)) {
+      comparisonResults.append(revealed ? ' · Hors filtre ' + filters.join(' et ')
+        : ', dont ' + excluded + ' par ' + filterLabel);
+    } else if (excluded) comparisonResults.append(' par ' + filterLabel);
+    else if (!revealed) comparisonResults.append(hidden === 1 ? ' · Variante similaire' : ' · Variantes similaires');
+    if (focused) hiddenJourneysButton.focus({preventScroll:true});
   }, pick(legs, host, sections, fit) {
     if (!legs) {
       journeyPanel.hidden = true;
@@ -1153,11 +1147,6 @@ function trimCityAccess(itinerary, from, to) {
   return start || end < legs.length ? {...itinerary, legs:legs.slice(start,end)} : itinerary;
 }
 
-function journeyCount(total) {
-  return total ? total + (total === 1 ? ' voyage' : ' voyages') + ' · Heure locale'
-    : 'Aucun voyage ferroviaire trouvé pour cette recherche.';
-}
-
 async function searchRoutes(from,to,params,modes,minimumTransfer,loading,signal,report,
   {preferred = [], onResult, onBatch, stationDeparture = false, stationArrival = false,
     exploreByStation = params.noCompulsoryReservation === true, departureBefore = Infinity,
@@ -1519,7 +1508,7 @@ async function findAlternatives(scope,criteria,{departure,arrival,direct,viaQuer
       throw new Error(kind + hour + ' déjà sélectionné.');
     }
     if (ranked.length) {
-      throw new Error('Horaire trouvé pour ce billet. Aucun enchaînement compatible avec le voyage complet.');
+      throw new Error('Horaire trouvé pour ce billet. Aucun enchaînement compatible avec le trajet complet.');
     }
   }
   return complete;
@@ -1555,7 +1544,7 @@ function makeManualOption(scope,criteria,from,to,departure,arrival,viaQuery) {
     throw new Error('Le départ saisi ne laisse pas le temps de changer après le billet précédent.');
   if (via && servesVia(section,atVia) && ![from,to].some(atVia) && !servesVia([...prefix,...suffix],atVia) &&
       normalizedName(viaQuery) !== normalizedName(criteria.queries[2] || '') && normalizedName(viaQuery) !== normalizedName(via.name))
-    throw new Error('Préciser l’étape du voyage dans le champ Via.');
+    throw new Error('Préciser l’étape du trajet dans le champ Via.');
   const tripId = 'manual:' + JSON.stringify([from.name,to.name,startTime,endTime,viaQuery]);
   const endpoint = place => {
     const {departure,arrival,scheduledDeparture,scheduledArrival,...location} = place;
@@ -1933,6 +1922,7 @@ function resetDirectAddition(criteria) {
 function showSearchResults(entries,criteria,notice) {
   displayedCriteria = criteria;
   updateSearchNotice();
+  status.textContent = '';
   comparison.show(entries,criteria,selectedRailMode(),directField.checked,notice);
   resetDirectAddition(criteria);
 }
@@ -2230,7 +2220,7 @@ form.addEventListener('submit', async event => {
         : 'Recherche arrêtée après ' + seconds + ' secondes · Résultats partiels';
       extraStatus.hidden = false;
     } else {
-      status.textContent = 'Aucun voyage reçu dans la limite de ' + seconds + ' secondes.';
+      status.textContent = 'Aucun trajet reçu dans la limite de ' + seconds + ' secondes.';
     }
   }
   const deadline = setTimeout(expireSearch,searchLimit);
@@ -2266,7 +2256,10 @@ form.addEventListener('submit', async event => {
       if (!displayedCriteria) {
         const message = status.textContent;
         showSearchResults([],criteria,'');
-        status.textContent = message;
+        if (message) {
+          status.textContent = message;
+          comparisonResults.textContent = '';
+        }
       }
       comparison.remember();
     }
@@ -2324,7 +2317,7 @@ function showJourney(legs,sections,fit = true) {
   let pending = 0;
   let missing = 0;
   function updateNotice() {
-    notice.textContent = pending ? 'Chargement du tracé…' : missing ? 'Tracé incomplet pour ce voyage.' : '';
+    notice.textContent = pending ? 'Chargement du tracé…' : missing ? 'Tracé incomplet pour ce trajet.' : '';
     notice.hidden = !notice.textContent;
   }
   if (!map) {
@@ -2436,6 +2429,7 @@ function showJourney(legs,sections,fit = true) {
 }
 
 function restoreSearchForm(previousComparison) {
+  status.textContent = '';
   active?.abort();
   active = null;
   extraStatus.hidden = true;
