@@ -123,24 +123,32 @@ const distanceKm = (a, b) => 111 * Math.hypot(a.lat - b.lat,
 
 // Le catalogue est déjà chargé pour les liens de vente. La frappe reste locale.
 let citySuggestions;
+const exactPlaceNames = new Set();
+function closePlaceSuggestions(field) {
+  field.removeAttribute('list');
+  el(field.id + '-suggestions').replaceChildren();
+}
 function suggestPlaces(field) {
   const list = el(field.id + '-suggestions');
   list.replaceChildren();
   const query = normalizedName(field.value);
-  if (query.length < 3) return;
+  if (query.length < 3) return closePlaceSuggestions(field);
   if (!citySuggestions) {
     citySuggestions = new Map();
-    for (const [, , , id,city,french] of stationCatalogue) {
+    for (const [station, , , id,city,french] of stationCatalogue) {
+      exactPlaceNames.add(normalizedName(station));
       if (!city) continue;
       const label = french || city;
       let group = citySuggestions.get(label);
       if (!group) {
         group = {names:[normalizedName(label),normalizedName(city)],stations:new Set()};
         citySuggestions.set(label,group);
+        group.names.forEach(name => exactPlaceNames.add(name));
       }
       group.stations.add(id);
     }
   }
+  if (exactPlaceNames.has(query)) return closePlaceSuggestions(field);
   const options = new Map();
   for (const [city,group] of citySuggestions) {
     if (group.names.some(name => name.startsWith(query))) options.set(city,group.stations.size >= 2 ? 'Toutes gares' : 'Ville');
@@ -155,9 +163,12 @@ function suggestPlaces(field) {
     option.value = value;
     option.label = value + ' · ' + label;
   }
+  if (options.size) field.setAttribute('list',list.id);
+  else closePlaceSuggestions(field);
 }
 for (const field of placeFields) {
   field.addEventListener('input',() => suggestPlaces(field));
+  field.addEventListener('blur',() => closePlaceSuggestions(field));
 }
 const comparison = createComparison({node, localDateTime, stationName, stationText, journeySequence, rideColor, sameStation, normalizedName, distanceKm,
   changesIn:(legs) => changesIn(legs), findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, showRateLimit, searchTimeout, ticketTimes,
@@ -2185,6 +2196,7 @@ async function plan([from,to,via], criteria, signal, onSupplement) {
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
+  placeFields.forEach(closePlaceSuggestions);
   const queries = placeFields.map(capitalizePlace);
   const stay = queries[2] ? viaStayField.value.trim().toLowerCase() : '';
   if (stay && stay !== 'nuit' && (!/^\d+$/.test(stay) || Number(stay) > 2147483647)) {
