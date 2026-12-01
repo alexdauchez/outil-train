@@ -1,5 +1,5 @@
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=96';
+import {createComparison, upperFirst} from './comparison.js?v=97';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';

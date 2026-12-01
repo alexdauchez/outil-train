@@ -694,6 +694,7 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     const control = node('div','',parent);
     control.className = 'fare-control';
     const link = trainlineLink(journey,control,endpoints,caption,full);
+    const ticketUrl = link.href;
     const schedule = link.querySelector('.seller-times');
     const preview = node('span','',control);
     preview.className = 'seller-times alternative-times';
@@ -714,7 +715,9 @@ export function createComparison({node, pick, localDateTime, sameStation, statio
     renderFareNote(control,key,'Billet ' + relation);
     function updateFare() {
       const value = input.value.trim();
-      const valid = cents(value) !== null;
+      const amount = cents(value);
+      const valid = amount !== null;
+      link.href = valid ? ticketUrl + '&prix=' + (amount / 100).toFixed(2) : ticketUrl;
       input.setAttribute('aria-invalid', Boolean(value && !valid));
       input.toggleAttribute('data-priced',valid);
       display.textContent = valid ? value + '\u202f€' : '';
