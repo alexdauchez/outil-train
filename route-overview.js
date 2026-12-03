@@ -1,0 +1,371 @@
+import {categoryMark} from './rail-category.js?v=2';
+import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js';
+import {compareJourneyTimes} from './journey-actions.js?v=6';
+
+function samePath(a,b) {
+  // Mesures en mètres au sol. Comparer les lignes dans les deux sens protège les bifurcations.
+  if (!a.length || !b.length) return false;
+  const latitude = L.CRS.EPSG3857.unproject(a[0].point).lat;
+  const scale = 1 / Math.max(.1,Math.cos(latitude * Math.PI / 180));
+  const tolerance = 550 * scale;
+  if (a[0].point.distanceTo(b[0].point) > tolerance ||
+      a.at(-1).point.distanceTo(b.at(-1).point) > tolerance) return false;
+  const lengthA = a.at(-1).length, lengthB = b.at(-1).length;
+  if (!lengthA || !lengthB || Math.abs(lengthA-lengthB) > 2*tolerance + .035*Math.max(lengthA,lengthB)) return false;
+  function follows(source,target) {
+    let cursor = 1;
+    for (const {point} of source) {
+      while (cursor < target.length &&
+        L.LineUtil.pointToSegmentDistance(point,target[cursor-1].point,target[cursor].point) > tolerance) cursor++;
+      if (cursor === target.length) return false;
+    }
+    return true;
+  }
+  return follows(a,b) && follows(b,a);
+}
+
+export function createOverview({decode,loadLegGeometry,createJourneyMap,stationName,changesIn,select,price,filterShortcuts}) {
+  const root = document.querySelector('#route-overview');
+  const canvas = root.querySelector('.overview-map'), caption = root.querySelector('summary');
+  const schedule = root.querySelector('.overview-schedule'), choices = root.querySelector('.overview-choices');
+  const times = root.querySelector('.overview-times');
+  let map, layer, labels, frame, scope, visible = false, busy = false, userMoved = false, selectedKey;
+  let entries = [], groups = [];
+  let paused = false, drawings = new WeakMap();
+  let resolved = new WeakMap();
+  let shapes = new WeakMap(), attempted = new WeakSet();
+  const colors = ['#103b86','#733410','#751557','#005c40','#49328c','#a12427','#00596a','#463426'];
+  let hoveredKey, hoveredControl, focusedKey, displayedGroup;
+  const body = root.querySelector('.overview-body');
+  const dialog = document.querySelector('#overview-dialog');
+  const sizeButton = body.querySelector('.overview-size');
+  function resizeMap() {
+    if (!map || !canvas.clientHeight) return;
+    map.invalidateSize({animate:false});
+    if (!userMoved && layer.getBounds().isValid()) {
+      map.fitBounds(layer.getBounds(),{padding:[15,15],maxZoom:13,animate:false});
+    }
+  }
+  new ResizeObserver(resizeMap).observe(canvas);
+  function compact(focus = true) {
+    if (body.parentNode !== dialog) return;
+    if (dialog.open) dialog.close();
+    root.append(body);
+    sizeButton.textContent = 'Agrandir la carte';
+    if (focus) sizeButton.focus({preventScroll:true});
+    resizeMap();
+    highlight();
+  }
+  sizeButton.onclick = () => {
+    if (dialog.open) return compact();
+    dialog.append(body);
+    dialog.showModal();
+    sizeButton.textContent = 'Réduire la carte';
+    sizeButton.focus({preventScroll:true});
+    resizeMap();
+    highlight();
+  };
+  dialog.addEventListener('cancel',event => { event.preventDefault(); compact(); });
+  const approximation = root.querySelector('.overview-estimate');
+  const controls = root.querySelector('.overview-controls');
+  controls.addEventListener('pointerleave',event => previewRoute(null,event));
+  controls.addEventListener('focusout',event => {
+    if (!controls.contains(event.relatedTarget)) { focusedKey = null; highlight(); }
+  });
+
+  function previewRoute(key,event) {
+    if (event.pointerType === 'touch') return;
+    hoveredKey = key;
+    hoveredControl = key ? event.currentTarget : null;
+    highlight();
+  }
+
+  function highlight() {
+    if (groups.some(group => !group.button)) return;
+    const byKey = key => key && groups.find(g => g.items.some(item => item.key === key));
+    const selected = byKey(selectedKey);
+    const hovered = byKey(hoveredKey);
+    const active = hovered || byKey(focusedKey) || selected;
+    const preview = !dialog.open && root.open && canvas.contains(hoveredControl) ? hovered : null;
+    applyRouteFilter(selected,preview);
+    for (const group of groups) {
+      const current = group === active;
+      group.stroke?.setStyle({
+        weight:current ? 6 : 4, opacity:active && !current ? .45 : 1,
+        dashArray:current || group.exact ? null : '6 5'
+      });
+      group.marker?.getElement()?.classList.toggle('is-active',current);
+      group.button.classList.toggle('route-highlight',current);
+      group.button.setAttribute('aria-pressed',String(group.items.some(item => item.key === selectedKey)));
+    }
+    active?.stroke?.bringToFront();
+    const explained = dialog.open ? active : selected;
+    approximation.hidden = !explained || explained.exact;
+    approximation.textContent = explained?.unmapped
+      ? 'Horaire saisi sans tracé ferroviaire confirmé.'
+      : 'Tracé estimé entre les gares connues.';
+    if (displayedGroup !== active) {
+      displayedGroup = active;
+      renderTimes(active);
+    }
+  }
+  function shape(leg) {
+    if (shapes.has(leg)) return shapes.get(leg);
+    let line = [];
+    if (leg.legGeometry?.points) {
+      try { line = decode(leg.legGeometry.points); } catch {}
+    }
+    const exact = line.length > 1;
+    if (!exact) line = [leg.from,...leg.intermediateStops || [],leg.to]
+      .filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon)).map(p => [p.lat,p.lon]);
+    const result = {line,exact};
+    shapes.set(leg,result);
+    return result;
+  }
+
+  function nearby(a,b) {
+    return Number.isFinite(a?.lat) && Number.isFinite(a?.lon) &&
+      Number.isFinite(b?.lat) && Number.isFinite(b?.lon) &&
+      L.latLng(a.lat,a.lon).distanceTo([b.lat,b.lon]) <= 350;
+  }
+  function serviceTime(leg) {
+    return [Date.parse(leg.from.scheduledDeparture || leg.startTime),
+      Date.parse(leg.to.scheduledArrival || leg.endTime)].join('/');
+  }
+  function matchesService(a,b) {
+    if (!nearby(a.from,b.from) || !nearby(a.to,b.to)) return false;
+    if (a.tripId && a.tripId === b.tripId) return true;
+    if (a.manualVia || b.manualVia) return false;
+    const stops = a.intermediateStops || [], other = b.intermediateStops || [];
+    if (!stops.length || !other.length) return a.manual || b.manual;
+    return stops.length === other.length && stops.every((stop,i) => nearby(stop,other[i]));
+  }
+  function sharedShapes() {
+    const byTime = new Map(), resolved = new WeakMap();
+    const legs = new Set(entries.flatMap(item => item.legs));
+    for (const leg of legs) {
+      if (leg.manual) continue;
+      const key = serviceTime(leg);
+      if (!byTime.has(key)) byTime.set(key,[]);
+      byTime.get(key).push(leg);
+    }
+    for (const leg of legs) {
+      if (shape(leg).exact) continue;
+      const candidates = (byTime.get(serviceTime(leg)) || []).filter(peer =>
+        peer !== leg && matchesService(leg,peer));
+      const exact = candidates.map(shape).filter(part => part.exact);
+      if (exact.length && exact.every(part => part === exact[0] ||
+          samePath(measuredPath(part.line),measuredPath(exact[0].line)))) {
+        resolved.set(leg,exact[0]);
+      }
+    }
+    return resolved;
+  }
+  function drawing(item,resolved) {
+    const parts = item.legs.map(leg => resolved.get(leg) || shape(leg));
+    const cached = drawings.get(item);
+    if (cached && parts.every((part,i) => part===cached.parts[i]) && parts.length===cached.parts.length) return cached;
+    const lines = [];
+    let exact = true, previous;
+    for (const part of parts) {
+      exact &&= part.exact;
+      if (part.line.length < 2) { previous = null; continue; }
+      if (previous && L.latLng(previous.at(-1)).distanceTo(part.line[0]) <= 250) {
+        for (const p of part.line) previous.push(p);
+      } else {
+        previous = part.line.slice();
+        lines.push(previous);
+      }
+    }
+    const result = {parts,lines,exact,paths:lines.map(measuredPath).filter(path => path.length>1)};
+    drawings.set(item,result);
+    return result;
+  }
+
+  const reset = document.getElementById('all-route-shortcuts');
+  let filteredItems = null, filteredSelection, showingPreview = false;
+  function applyRouteFilter(selected,preview) {
+    const selection = selected?.items[0].key;
+    const previewing = Boolean(preview && preview !== selected);
+    const items = (previewing ? preview : selected)?.items || null;
+    reset.hidden = !selected || previewing;
+    const sameItems = items === filteredItems || (items && filteredItems && items.length === filteredItems.length &&
+      items.every((item,i) => item.key === filteredItems[i].key));
+    if (sameItems && selection === filteredSelection && previewing === showingPreview) return;
+    filterShortcuts(items,{previewing,selectionChanged:selection !== filteredSelection});
+    filteredItems = items;
+    filteredSelection = selection;
+    showingPreview = previewing;
+  }
+  reset.onclick = () => {
+    showTimes(null);
+    document.querySelector('#journey-shortcuts .journey-shortcut')?.focus({preventScroll:true});
+  };
+  function showTimes(group) {
+    selectedKey = group?.items[0].key;
+    hoveredKey = hoveredControl = focusedKey = null;
+    highlight();
+  }
+
+  function renderTimes(group) {
+    schedule.replaceChildren();
+    times.scrollTop = 0;
+    if (!group) return;
+    schedule.style.setProperty('--route-color',group.color);
+    for (const item of group.items) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      const fare = price(item);
+      button.textContent = item.times;
+      const mark = categoryMark(item.category);
+      if (mark.nodeType === Node.ELEMENT_NODE) button.prepend(mark,' ');
+      else if (item.category) button.append(' · ',mark);
+      if (fare) button.append(' · '+fare);
+      button.title = stationName(item.legs[0].from) + ' → ' + stationName(item.legs.at(-1).to);
+      button.onclick = () => { compact(false); select(item); };
+      schedule.append(button);
+    }
+  }
+
+  function addLabel(group) {
+    const item = group.items[0];
+    group.marker = journeyLabel(item,changesIn(item.legs),group.lines[0][0],group.button.textContent,true)
+      .addTo(labels).on('click',() => showTimes(group));
+    bindRouteHover(group.marker.getElement(),item.key);
+  }
+
+  function bindRouteHover(control,key) {
+    control.addEventListener('pointerenter',event => previewRoute(key,event));
+    control.addEventListener('pointerleave',event => {
+      if (hoveredControl === control) previewRoute(null,event);
+    });
+  }
+
+  function placeLabels() {
+    placeJourneyLabels(map,groups,[sizeButton]);
+  }
+
+  function draw() {
+    frame = 0;
+    if (root.hidden || !root.open || !entries.length) return;
+    if (!map) {
+      map = createJourneyMap(canvas);
+      layer = L.featureGroup().addTo(map);
+      labels = L.layerGroup().addTo(map);
+      map.on('moveend zoomend resize',placeLabels);
+      map.on('dragstart',() => { userMoved = true; });
+      canvas.addEventListener('pointerdown',() => { userMoved = true; });
+    }
+    map.invalidateSize();
+    if (canvas.contains(hoveredControl)) hoveredKey = hoveredControl = null;
+    labels.clearLayers();
+    layer.clearLayers();
+    groups = [];
+    let missing = 0;
+    const unmapped = [];
+    resolved = sharedShapes();
+    for (const item of entries) {
+      if (item.legs.some(leg => leg.manual && !shape(leg).exact && !resolved.has(leg))) {
+        unmapped.push(item);
+        continue;
+      }
+      const {lines,paths,exact} = drawing(item,resolved);
+      if (!paths.length) { missing++; continue; }
+      let group = groups.find(g => paths.length === g.paths.length && paths.every((path,i) => samePath(path,g.paths[i])));
+      if (!group) { group = {lines,paths,exact,items:[]}; groups.push(group); }
+      group.exact &&= exact;
+      group.items.push(item);
+    }
+    const mapTitle = groups.length === 1 ? 'Carte du parcours'
+      : groups.length ? 'Carte des '+groups.length+' parcours distincts' : 'Carte des parcours';
+    caption.textContent = mapTitle+' • '+entries.length+(entries.length===1?' horaire':' horaires')+
+      (missing ? ' · '+missing+' sans tracé' : '');
+    if (unmapped.length) groups.push({items:unmapped,unmapped:true});
+    const buttons = new Map([...choices.children].map(button => [button.dataset.key,button]));
+    groups.forEach((group,i) => {
+      const color = group.color = group.unmapped ? '#454954' : colors[i%colors.length];
+      group.items.sort(compareJourneyTimes);
+      const key = group.items[0].key;
+      const button = buttons.get(key) || document.createElement('button');
+      buttons.delete(key);
+      group.button = button;
+      button.dataset.key = key;
+      button.type = 'button';
+      button.dataset.group = i;
+      button.style.setProperty('--route-color',color);
+      button.textContent = (group.unmapped ? 'Parcours à préciser' : 'Parcours '+(i+1))+' · '+group.items.length+(group.items.length===1?' horaire':' horaires');
+      button.onclick = () => showTimes(group);
+      button.onpointerenter = event => previewRoute(key,event);
+      button.onfocus = () => { focusedKey = key; highlight(); };
+      if (choices.children[i] !== button) choices.insertBefore(button,choices.children[i] || null);
+      if (group.unmapped) return;
+      group.stroke = L.polyline(group.lines,{color,weight:4,interactive:false}).addTo(layer);
+      const hit = L.polyline(group.lines,{weight:16,opacity:0}).addTo(layer).on('click',() => showTimes(group));
+      bindRouteHover(hit.getElement(),key);
+    });
+    for (const [key,button] of buttons) {
+      if (hoveredKey === key) hoveredKey = hoveredControl = null;
+      if (focusedKey === key) focusedKey = null;
+      button.remove();
+    }
+    if (!userMoved && layer.getBounds().isValid()) map.fitBounds(layer.getBounds(),{padding:[15,15],maxZoom:13,animate:false});
+    if (selectedKey && !groups.some(group => group.items.some(item => item.key === selectedKey))) selectedKey = null;
+    for (const group of groups) if (group.stroke) addLabel(group);
+    placeLabels();
+    highlight();
+    enrich();
+  }
+  function redraw() {
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+  async function enrich() {
+    if (busy || paused || (!visible && !dialog.open) || !root.open || root.hidden || document.hidden) return;
+    const leg = entries.flatMap(item => item.legs).find(leg =>
+      leg.geometryItineraryId && !resolved.has(leg) && !shape(leg).exact && !attempted.has(leg));
+    if (!leg) return;
+    const currentScope = scope;
+    busy = true;
+    attempted.add(leg);
+    try {
+      const points = await loadLegGeometry(leg);
+      if (currentScope===scope && points) {
+        const line = decode(points);
+        if (line.length>1) shapes.set(leg,{line,exact:true});
+      }
+    } catch { if (currentScope===scope) paused = true; }
+    finally { busy = false; redraw(); }
+  }
+  window.addEventListener('online',() => {
+    if (!paused) return;
+    paused = false;
+    attempted = new WeakSet();
+    redraw();
+  });
+  new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; if (visible) redraw(); }).observe(root);
+  document.addEventListener('visibilitychange',() => { if (!document.hidden) redraw(); });
+  root.addEventListener('toggle',() => {
+    if (!root.open && canvas.contains(hoveredControl)) {
+      hoveredKey = hoveredControl = null;
+      highlight();
+    }
+    redraw();
+  });
+  function update(items,identity) {
+    if (scope !== identity) {
+      scope = identity;
+      paused = false;
+      userMoved = false;
+      selectedKey = hoveredKey = hoveredControl = focusedKey = null;
+      applyRouteFilter(null);
+      shapes = new WeakMap();
+      attempted = new WeakSet();
+    }
+    entries = items;
+    if (!items.length) applyRouteFilter(null);
+    if (!items.length) compact(false);
+    root.hidden = !items.length;
+    if (!items.length) { schedule.replaceChildren(); choices.replaceChildren(); groups = []; labels?.clearLayers(); layer?.clearLayers(); }
+    redraw();
+  };
+  return {update,resetSelection:() => showTimes(null)};
+}

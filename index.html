@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=110">
+<link rel="stylesheet" href="style.css?v=123">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=124"></script>
+<script type="module" src="app.js?v=132.8"></script>
 </head>
 <body>
 <header>
@@ -84,8 +84,8 @@
   <datalist id="via-suggestions"></datalist>
   <div class="search-filters">
     <div class="filters" role="group" aria-label="Type de trains">
-      <label class="check"><input id="regional" name="rail-mode" type="radio" value="regional"> Régional</label>
-      <label class="check"><input id="avoid-high-speed" name="rail-mode" type="radio" value="classic"> Sans grande vitesse</label>
+      <label class="check" title="Trains régionaux uniquement"><input id="regional" name="rail-mode" type="radio" value="regional"><i class="rail-speed regional" aria-hidden="true"></i> Régional</label>
+      <label class="check" title="Hors grande vitesse"><input id="avoid-high-speed" name="rail-mode" type="radio" value="classic" aria-label="Hors grande vitesse"><i class="rail-speed conventional" aria-hidden="true"></i> Hors grande vitesse</label>
       <label class="check"><input id="all-trains" name="rail-mode" type="radio" value="all" checked> Tous</label>
     </div>
     <div class="filters">
@@ -117,25 +117,44 @@
     <button id="add-directs" type="button" aria-controls="comparison-table">Ajouter les directs</button>
     <span id="direct-status" role="status"></span>
   </div>
-  <div id="comparison-header">
+  <div id="comparison-heading">
     <button id="clear-results" class="research-remove" type="button" aria-label="Effacer les résultats affichés" title="Effacer les résultats affichés">×</button>
     <h2 id="comparison-title">
       <span id="comparison-relation"></span>
       <span id="comparison-date"></span>
     </h2>
+  </div>
+  <details id="route-overview" open hidden>
+    <summary>Parcours sur la carte</summary>
+    <div class="overview-body">
+      <button class="overview-size" type="button" aria-haspopup="dialog">Agrandir la carte</button>
+      <div class="overview-map" aria-label="Carte des parcours"></div>
+      <div class="overview-controls">
+        <div class="overview-choices" aria-label="Parcours"></div>
+        <div class="overview-times">
+          <p class="overview-estimate" hidden>Tracé estimé entre les gares connues.</p>
+          <div class="overview-schedule" aria-label="Horaires du parcours"></div>
+        </div>
+      </div>
+    </div>
+  </details>
+  <dialog id="overview-dialog" aria-label="Carte des parcours"></dialog>
+  <div id="comparison-header">
     <div class="journey-shortcut-strip" hidden>
       <button type="button" class="journey-shortcut-scroll-left" aria-label="Défiler vers la gauche" aria-controls="journey-shortcuts" hidden></button>
       <nav id="journey-shortcuts" aria-label="Accéder aux horaires des trajets">
-        <div class="journey-shortcut-track"></div>
+        <div class="journey-shortcut-track">
+          <button id="all-route-shortcuts" type="button" aria-controls="journey-shortcuts" hidden>+autre(s) parcours</button>
+        </div>
       </nav>
       <button type="button" class="journey-shortcut-scroll-right" aria-label="Défiler vers la droite" aria-controls="journey-shortcuts" hidden></button>
     </div>
     <p id="comparison-results" role="status"></p>
-    <div class="comparison-sorts" role="group" aria-label="Trier les trajets" aria-controls="comparison-table journey-shortcuts">
+    <div class="comparison-sorts" role="group" aria-label="Trier les trajets" aria-controls="comparison-table">
       <button type="button" class="comparison-sort" data-sort="departure">Départ <span aria-hidden="true">▲</span></button>
+      <button type="button" class="comparison-sort" data-sort="trainline">Prix <span aria-hidden="true">▲</span></button>
       <button type="button" class="comparison-sort" data-sort="duration">Durée <span aria-hidden="true">▲</span></button>
       <button type="button" class="comparison-sort" data-sort="changes" aria-label="Correspondances">Corresp. <span aria-hidden="true">▲</span></button>
-      <button type="button" class="comparison-sort" data-sort="trainline">Tarif <span aria-hidden="true">▲</span></button>
     </div>
   </div>
   <table id="comparison-table">

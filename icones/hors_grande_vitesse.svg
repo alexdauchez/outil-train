@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="Calque_1" xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 73.75 85.34">
+  <!-- Generator: Adobe Illustrator 30.8.2, SVG Export Plug-In . SVG Version: 2.1.4 Build 7)  -->
+  <defs>
+    <style>
+      .st0 {
+        stroke-linecap: round;
+        stroke-width: 7px;
+      }
+
+      .st0, .st1 {
+        fill: none;
+        stroke: #000;
+        stroke-miterlimit: 10;
+      }
+
+      .st1 {
+        stroke-width: 4px;
+      }
+    </style>
+  </defs>
+  <path class="st1" d="M65.76,38.13c-.74-1.46-2.23-2.37-3.87-2.37h-18.92l1.72-29.02c.11-1.94-1.04-3.68-2.86-4.34-1.83-.65-3.82-.04-4.97,1.52L8.76,42.42c-.97,1.33-1.11,3.06-.36,4.52.74,1.47,2.23,2.37,3.87,2.37h18.71l-1.72,29.29c-.11,1.93,1.04,3.68,2.86,4.33.49.17.99.26,1.48.26,1.35,0,2.65-.63,3.48-1.78l28.31-38.76c.97-1.32,1.11-3.06.37-4.52h0Z"/>
+  <line class="st0" x1="69.33" y1="72.6" x2="4.42" y2="10.13"/>
+</svg>

@@ -1,5 +1,7 @@
+import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js';
+import {highSpeedLabel,conventionalLabel} from './rail-category.js?v=2';
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=97';
+import {createComparison, upperFirst} from './comparison.js?v=114';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';
@@ -92,7 +94,7 @@ const allRailModes = [...conventionalRailModes, 'HIGHSPEED_RAIL'];
 const cityTransferModes = ['SUBWAY','SUBURBAN','TRAM','BUS','REGIONAL_RAIL'];
 const searchModes = {
   regional:{label:'Régional', modes:regionalModes},
-  classic:{label:'Sans grande vitesse', modes:conventionalRailModes},
+  classic:{label:conventionalLabel, modes:conventionalRailModes},
   all:{label:'Tous les trains', modes:allRailModes}
 };
 const cityStationRadiusKm = 8;
@@ -115,6 +117,7 @@ let directAddition;
 let map;
 let mapData;
 let mapDrawing = 0;
+let detailLabel;
 const geometryRequests = new Map();
 
 const normalizedName = name => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
@@ -171,7 +174,7 @@ for (const field of placeFields) {
   field.addEventListener('input',() => suggestPlaces(field));
   field.addEventListener('blur',() => closePlaceSuggestions(field));
 }
-const comparison = createComparison({node, localDateTime, stationName, stationText, journeySequence, rideColor, sameStation, normalizedName, distanceKm,
+const comparison = createComparison({node, decode, loadLegGeometry, createJourneyMap, localDateTime, stationName, stationText, journeySequence, rideColor, sameStation, normalizedName, distanceKm,
   changesIn:(legs) => changesIn(legs), findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, showRateLimit, searchTimeout, ticketTimes,
   describeJourney, journeyTime, matchesNightPreference, overnightCity,
   matchesMode:(legs,mode) => mode === 'all' || railOnly({legs},searchModes[mode].modes),
@@ -179,7 +182,7 @@ const comparison = createComparison({node, localDateTime, stationName, stationTe
   meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch:restoreSearchForm,
   onFilter({visible,matched,total,dismissed,excluded,revealed,mode,direct,sleeperOnly}) {
     if (!total && !dismissed) {
-      const preferences = [sleeperOnly && 'couchettes',direct && 'direct',mode === 'classic' && 'sans grande vitesse',
+      const preferences = [sleeperOnly && 'couchettes',direct && 'direct',mode === 'classic' && conventionalLabel.toLowerCase(),
         mode === 'regional' && 'régional'].filter(Boolean);
       comparisonResults.textContent = preferences.length
         ? 'Transitous n’a renvoyé aucun trajet ' + preferences.join(' et ') + ' pour cette recherche.'
@@ -202,15 +205,15 @@ const comparison = createComparison({node, localDateTime, stationName, stationTe
     } else if (excluded) comparisonResults.append(' par ' + filterLabel);
     else if (!revealed) comparisonResults.append(hidden === 1 ? ' · Variante similaire' : ' · Variantes similaires');
     if (focused) hiddenJourneysButton.focus({preventScroll:true});
-  }, pick(legs, host, sections, fit) {
-    if (!legs) {
+  }, pick(item, host, sections, fit) {
+    if (!item) {
       journeyPanel.hidden = true;
       el('journey-home').append(journeyPanel);
       return;
     }
     host.append(journeyPanel);
     journeyPanel.hidden = false;
-    showJourney(legs,sections,fit);
+    showJourney(item,sections,fit);
   }
 });
 hiddenJourneysButton.addEventListener('click',() => comparison.toggleHidden());
@@ -218,6 +221,7 @@ hiddenJourneysButton.addEventListener('click',() => comparison.toggleHidden());
 const selectedRailMode = () => railModes.find(input => input.checked).value;
 const applyFilters = () => comparison.filter(selectedRailMode(),directField.checked);
 for (const input of [...railModes,directField]) input.addEventListener('change', applyFilters);
+for (const input of railModes) input.addEventListener('click', applyFilters);
 
 let departureZone;
 let manualTime = false;
@@ -868,7 +872,7 @@ function journeySequence(legs, day) {
     const samePlace = before && sameStation(before.to,leg.from);
     if (before && !leg.interlineWithPreviousLeg) parts.push({...transferDetails(before,leg), kind:'transfer',
       legIndex:index,overnight:overnightTransfer(before,leg)});
-    const category = leg.manual ? '' : sleeperService(leg) ? 'Train couchettes' : isHighSpeed(leg) ? 'Grande vitesse'
+    const category = leg.manual ? '' : sleeperService(leg) ? 'Train couchettes' : isHighSpeed(leg) ? highSpeedLabel
       : suburbanRail(leg) ? 'Banlieue' : serviceRailMode(leg) === 'REGIONAL_RAIL' ? 'Régional' : 'Grandes lignes';
     parts.push({kind:'train', legIndex:index, reference:trainReference(leg), category,
       from:samePlace ? before.to : leg.from, to:leg.to,
@@ -889,7 +893,7 @@ function describeJourney(legs, day, aboard = nightAboard(legs)) {
   durations.push(span(start,last.endTime));
   const minutes = durations.reduce((sum,part) => sum + part,0);
   const category = legs.some(leg => leg.manual) ? 'Horaire saisi' : legs.some(isHighSpeed)
-    ? 'Grande vitesse' : legs.every(leg => regionalModes.includes(serviceRailMode(leg))) ? 'Régional' : 'Sans grande vitesse';
+    ? highSpeedLabel : legs.every(leg => regionalModes.includes(serviceRailMode(leg))) ? 'Régional' : conventionalLabel;
   return {
     key:journeyKey(legs), legs, minutes, category, durations:durations.map(durationText),
     times:journeyClock(first.startTime,first.from,day) + ' → ' + journeyClock(last.endTime,last.to,day),
@@ -2299,9 +2303,9 @@ async function loadLegGeometry(leg) {
   if (!geometryRequests.has(id)) {
     const loading = request('/v6/refresh-itinerary', {
       itineraryId:id, detailedLegs:true, detailedTransfers:false, language:'fr'
-    }).then(itinerary => itinerary.legs || []).catch(() => {
+    },AbortSignal.timeout(searchTimeout)).then(itinerary => itinerary.legs || []).catch(error => {
       geometryRequests.delete(id);
-      return [];
+      throw error;
     });
     geometryRequests.set(id,loading);
   }
@@ -2311,17 +2315,22 @@ async function loadLegGeometry(leg) {
     sameStation(other.to,leg.to) && journeyKey([other]) === key)?.legGeometry?.points;
 }
 
-function showJourney(legs,sections,fit = true) {
+function placeDetailLabel() {
+  if (detailLabel?.marker && !journeyPanel.hidden) placeJourneyLabels(map,[detailLabel]);
+}
+
+function showJourney(item,sections,fit = true) {
+  const {legs} = item;
   const drawing = ++mapDrawing;
   const notice = el('map-status');
   let pending = 0;
   let missing = 0;
   function updateNotice() {
-    notice.textContent = pending ? 'Chargement du tracé…' : missing ? 'Tracé incomplet pour ce trajet.' : '';
+    notice.textContent = pending ? 'Chargement du tracé…' : missing ? 'Tracé détaillé indisponible sur une partie du trajet. Les points indiquent les gares connues.' : '';
     notice.hidden = !notice.textContent;
   }
   if (!map) {
-    map = L.map('map', {scrollWheelZoom:false});
+    map = createJourneyMap('map');
     map.createPane('journey-stops').style.zIndex = '450';
     const releaseDrag = () => {
       if (!map.dragging.enabled()) return;
@@ -2336,18 +2345,11 @@ function showJourney(legs,sections,fit = true) {
     document.addEventListener('keydown',event => {
       if (event.key === 'Escape' && !journeyPanel.hidden) releaseDrag();
     });
-    const basemap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
-      maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-    });
-    // Recouvrir les jointures visibles quand le navigateur arrondit les bords des tuiles.
-    basemap.on('tileloadstart',({tile}) => {
-      const size = basemap.getTileSize();
-      tile.style.width = (size.x + 1) + 'px';
-      tile.style.height = (size.y + 1) + 'px';
-    });
-    basemap.addTo(map);
     mapData = L.featureGroup().addTo(map);
+    map.on('moveend zoomend resize',placeDetailLabel);
   }
+  detailLabel?.marker?.remove();
+  detailLabel = {paths:[],pathColors:[]};
   map.invalidateSize();
   mapData.clearLayers();
   function point(place,prefix,large,color,night = false) {
@@ -2368,7 +2370,14 @@ function showJourney(legs,sections,fit = true) {
     let geometry;
     try { geometry = decode(points || ''); } catch { return false; }
     if (geometry.length < 2) return false;
-    const draw = (path,color) => L.polyline(path,{color,weight:4,interactive:false}).addTo(mapData);
+    const draw = (path,color) => {
+      L.polyline(path,{color,weight:4,interactive:false}).addTo(mapData);
+      const measured = measuredPath(path);
+      if (!measured.at(-1)?.length) return;
+      detailLabel.paths.push(measured);
+      detailLabel.pathColors.push(color);
+      if (!detailLabel.marker) detailLabel.marker = journeyLabel(item,changesIn(legs),path[0]).addTo(map);
+    };
     if (sections.length === 1) {
       draw(geometry,sections[0].color);
       return true;
@@ -2412,10 +2421,11 @@ function showJourney(legs,sections,fit = true) {
     if (!drawGeometry(leg.legGeometry?.points,parts)) {
       if (leg.geometryItineraryId) {
         pending++;
-        loadLegGeometry(leg).then(points => {
+        loadLegGeometry(leg).catch(() => null).then(points => {
           if (drawing !== mapDrawing || journeyPanel.hidden) return;
           pending--;
           if (!drawGeometry(points,parts)) missing++;
+          placeDetailLabel();
           updateNotice();
         });
       } else missing++;
@@ -2426,6 +2436,7 @@ function showJourney(legs,sections,fit = true) {
   }
   updateNotice();
   if (fit && mapData.getBounds().isValid()) map.fitBounds(mapData.getBounds(),{padding:[24,24],maxZoom:13});
+  placeDetailLabel();
 }
 
 function restoreSearchForm(previousComparison) {
@@ -2463,3 +2474,114 @@ function restoreSearchForm(previousComparison) {
 
 const previousComparison = comparison.restore();
 if (previousComparison) restoreSearchForm(previousComparison);
+
+function createJourneyMap(container) {
+  const map = L.map(container,{scrollWheelZoom:false,doubleClickZoom:true});
+  bindTouchZoom(map);
+  const copyright = '&copy; <a href="https://www.openstreetmap.org/copyright">contributeurs OpenStreetMap</a>';
+  const transport = L.tileLayer('https://tileserver.memomaps.de/tilegen/{z}/{x}/{y}.png',{
+    maxNativeZoom:17,maxZoom:19,attribution:copyright + ' · <a href="https://memomaps.de/">ÖPNVKarte / MeMoMaps</a> · <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>'
+  });
+  const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:copyright});
+  const railPane = map.createPane('rail-network');
+  railPane.style.zIndex = '350';
+  railPane.style.pointerEvents = 'none';
+  const rails = L.tileLayer('https://tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png',{
+    pane:'rail-network',maxZoom:19,attribution:'Style <a href="https://www.openrailwaymap.org/">OpenRailwayMap</a> (<a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA 2.0</a>)'
+  });
+  for (const tiles of [transport,streets,rails]) {
+    tiles.on('tileloadstart',({tile}) => {
+      const size = tiles.getTileSize();
+      tile.style.width = (size.x + 1) + 'px';
+      tile.style.height = (size.y + 1) + 'px';
+    });
+  }
+  transport.addTo(map);
+  const preference = 'outil-train-voies-ferrees';
+  let enabled = true;
+  try { enabled = localStorage.getItem(preference)!=='off'; } catch {}
+  if (enabled) rails.addTo(map);
+  L.control.layers({'ÖPNVKarte':transport,'OpenStreetMap':streets},{'Voies ferrées · OpenRailwayMap':rails}).addTo(map);
+  map.on('overlayadd overlayremove',event => {
+    if (event.layer!==rails) return;
+    const active = event.type==='overlayadd';
+    try { localStorage.setItem(preference,active?'on':'off'); } catch {}
+    document.dispatchEvent(new CustomEvent('train-rail-overlay',{detail:active}));
+  });
+  document.addEventListener('train-rail-overlay',event => {
+    if (map.hasLayer(rails)===event.detail) return;
+    if (event.detail) rails.addTo(map);
+    else map.removeLayer(rails);
+  });
+  return map;
+}
+
+// Même geste que Carte Terrain : deuxième toucher, puis 80 pixels par niveau.
+function bindTouchZoom(map) {
+  const element = map.getContainer();
+  const options = {capture:true,passive:false};
+  const excluded = '.leaflet-control,.leaflet-popup,.overview-route-label,button,a,input,select';
+  let first, previous, gesture, suppress;
+  const point = touch => map.mouseEventToContainerPoint(touch);
+  function finish() {
+    if (gesture?.restoreDrag) map.dragging.enable();
+    first = previous = gesture = null;
+  }
+  function consume(event) {
+    if (event.cancelable) event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  element.addEventListener('touchstart',event => {
+    if (event.touches.length !== 1 || event.target.closest(excluded)) {
+      finish();
+      return;
+    }
+    const at = point(event.touches[0]), time = performance.now();
+    suppress = null;
+    if (previous && time - previous.time < 400 &&
+        Math.abs(at.x - previous.at.x) < 30 && Math.abs(at.y - previous.at.y) < 30) {
+      gesture = {at, zoom:map.getZoom(), moved:false, restoreDrag:map.dragging.enabled()};
+      if (gesture.restoreDrag) map.dragging.disable();
+      previous = first = null;
+      consume(event);
+    } else {
+      first = {at,time};
+      previous = null;
+    }
+  },options);
+  element.addEventListener('touchmove',event => {
+    if (event.touches.length !== 1) return finish();
+    const at = point(event.touches[0]);
+    if (first && first.at.distanceTo(at) >= 8) first = null;
+    if (!gesture) return;
+    consume(event);
+    const dy = gesture.at.y - at.y;
+    if (Math.abs(dy) >= 8) gesture.moved = true;
+    if (!gesture.moved) return;
+    const target = Math.min(map.getMaxZoom(),Math.max(map.getMinZoom(),gesture.zoom + Math.round(dy/80)));
+    if (target !== map.getZoom()) map.setZoomAround(gesture.at,target,{animate:false});
+  },options);
+  element.addEventListener('touchend',event => {
+    if (event.touches.length) return finish();
+    if (gesture) {
+      consume(event);
+      suppress = {at:gesture.at, until:performance.now()+450};
+      if (!gesture.moved && gesture.zoom < map.getMaxZoom()) map.setZoomAround(gesture.at,gesture.zoom+1);
+      finish();
+    } else {
+      previous = first && performance.now()-first.time < 400 ? first : null;
+      first = null;
+    }
+  },options);
+  element.addEventListener('touchcancel',finish,options);
+  window.addEventListener('blur',finish);
+  map.once('unload',() => window.removeEventListener('blur',finish));
+  element.addEventListener('contextmenu',event => { if (gesture) consume(event); },options);
+  // Safari ou Leaflet peuvent produire un clic de souris après les événements tactiles.
+  function ignoreTouchClick(event) {
+    if (suppress && performance.now() < suppress.until &&
+        point(event).distanceTo(suppress.at) < 30) consume(event);
+  }
+  element.addEventListener('click',ignoreTouchClick,options);
+  element.addEventListener('dblclick',ignoreTouchClick,options);
+}
