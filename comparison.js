@@ -1,5 +1,5 @@
 import {categoryLabel,categoryMark} from './rail-category.js?v=2';
-import {createOverview} from './route-overview.js?v=12';
+import {createOverview} from './route-overview.js?v=16';
 import {compareJourneyTimes,bindFavorite,calendarEvent,calendarShortcutURL} from './journey-actions.js?v=6';
 import trainlineStations from './vendor/trainline-stations.js?v=3';
 import {setupSync} from './sync.js?v=2';
@@ -75,6 +75,19 @@ function stopRestriction(stop) {
   return '';
 }
 
+const ticketHelp = {
+  split:'Préparer 2 recherches Trainline en gardant les mêmes trains. Par exemple, isoler Narbonne → Avignon Centre pour utiliser le pass Occitanie Rail Tour sur ce tronçon.',
+  join:'Préparer une recherche Trainline pour les 2 trajets réunis, tout en conservant les mêmes trains. Par exemple, retirer la coupure à Avignon Centre pour comparer Narbonne → Die avec les 2 billets séparés.',
+  connect:'Descendre à l’arrêt choisi et chercher un autre train pour la suite. Par exemple, changer à Nice-Saint-Augustin pour continuer vers Vintimille. Le trajet d’origine reste disponible pour comparer les billets sur Trainline.',
+  move:'Prendre les mêmes trains en changeant à un autre arrêt. Par exemple, rester dans le OUIGO 7851 jusqu’à Nice-Ville et y prendre le même TER vers Vintimille. Comparer les 2 variantes sur Trainline.',
+  alternative:'Si Trainline propose ce billet moins cher à un autre horaire, rechercher cet horaire ici ou le saisir à la main.'
+};
+
+function explainTicketAction(control,description) {
+  control.title = description;
+  control.setAttribute('aria-description',description);
+}
+
 function splitChoices(legs, sameStation) {
   const choices = [];
   for (const [index, leg] of legs.entries()) {
@@ -128,7 +141,7 @@ function alternativeSection(legs,part) {
 }
 
 function transferClass(changes) {
-  return 'change-tier-' + Math.max(1,Math.min(5,changes));
+  return 'change-tier-' + Math.max(1,Math.min(7,changes));
 }
 
 function crossesRegion(leg) {
@@ -160,6 +173,8 @@ function proposedCuts(legs, choices) {
   const size = candidates[1]?.weight > 1 ? 2 : 1;
   return candidates.slice(0,size).map(({choice}) => choice.key);
 }
+
+const isSoldOutNote = value => /^\s*complet\s*$/iu.test(value || '');
 
 const defaultSort = {key:'departure',descending:false};
 
@@ -200,8 +215,8 @@ function alignTicketPrices(card) {
   }
 }
 
-export function createComparison({node, decode, loadLegGeometry, createJourneyMap, pick, localDateTime, sameStation, stationName, stationText, journeySequence, rideColor, changesIn, normalizedName, distanceKm,
-  findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, showRateLimit, searchTimeout, ticketTimes, describeJourney, journeyTime, matchesNightPreference, matchesMode, overnightCity, currentDay, meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch, onFilter}) {
+export function createComparison({node, decode, loadLegGeometry, createJourneyMap, setVia, pick, localDateTime, sameStation, stationName, stationText, journeySequence, rideColor, changesIn, normalizedName, distanceKm,
+  findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, transferStationChoices, moveTransfer, findConnectionsFromCut, bindPlaceSuggestions, showRateLimit, searchTimeout, ticketTimes, describeJourney, journeyTime, matchesNightPreference, matchesMode, overnightCity, currentDay, meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch, onFilter}) {
   const panel = document.getElementById('comparison');
   const table = document.getElementById('comparison-table');
   const fixedHeader = document.getElementById('comparison-header');
@@ -266,7 +281,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
   });
 
   const heading = document.getElementById('comparison-heading');
-  const overview = createOverview({decode,loadLegGeometry,createJourneyMap,stationName,changesIn,
+  const overview = createOverview({decode,loadLegGeometry,createJourneyMap,stationName,changesIn,setVia,
     filterShortcuts(items,{previewing,selectionChanged}) {
       const currentScroll = shortcuts.scrollLeft;
       if (previewing) shortcutScrollBeforePreview ??= currentScroll;
@@ -692,38 +707,56 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
   }
 
   function trainlineLink(journey,parent,endpoints,caption,full) {
-    const [from,to] = endpoints.map((name,index) => {
+    const names = endpoints.map((name,index) => {
       const fallback = sellerStation(name);
       const place = index ? journey.to : journey.from;
       const resolved = full && state.search.stationOptions?.candidates?.[index]?.[0];
-      if (resolved?.groups) return trainlineCity(resolved) || fallback;
+      if (resolved?.groups) return {seller:trainlineCity(resolved) || fallback,compact:name};
       const labels = stationLabels(name);
       const explicitStation = !full ||
         (resolved?.uniqueStationResult && sameStation(place,resolved)) ||
         [place.name,stationName(place)].some(label =>
           label && stationLabels(label).some(alias => labels.includes(alias)));
-      if (!explicitStation) return fallback;
+      if (!explicitStation) return {seller:fallback,compact:name};
       const station = trainlineStation(fallback,place) || trainlineStation(sellerStation(place.name),place);
       if (full && station?.city && [station.city,station.frenchCity].some(label => label && labels.includes(normalizedName(label)))) {
-        return station.city;
+        return {seller:station.city,compact:station.frenchCity || station.city};
       }
-      return station?.name || fallback;
+      return {
+        seller:station?.name || fallback,
+        compact:station?.frenchCity || station?.city || trainlineStation(fallback,place,true) || station?.name || name
+      };
     });
+    const [from,to] = names.map(({seller}) => seller);
+    const compact = names.map(({compact}) => compact);
+    const [origin,destination] = normalizedName(compact[0]) === normalizedName(compact[1]) ? endpoints : compact;
     const day = state.search.day;
+    const when = localDateTime(new Date(journey.departure), journey.from.tz);
+    const arrival = localDateTime(new Date(journey.legs.at(-1).endTime),journey.to.tz);
     const times = ticketTimes(journey.departure,journey.from,journey.legs.at(-1).endTime,journey.to,day);
     const link = node('a','',parent);
     link.className = 'seller';
     node('span',caption,link).className = 'seller-caption';
-    node('span',times,link).className = 'seller-times';
+    const schedule = node('span','',link);
+    schedule.className = 'seller-times';
+    if (full) {
+      schedule.textContent = times;
+    } else {
+      schedule.classList.add('seller-portion');
+      schedule.append(origin+' ');
+      node('span','['+when.time+'-'+arrival.time+']',schedule).className = 'seller-portion-hours';
+      schedule.append(' '+destination);
+    }
     link.setAttribute('aria-label',caption + ' · ' + times + ' · ' + endpoints.join(' → ') + ' sur Trainline');
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    const when = localDateTime(new Date(journey.departure), journey.from.tz);
-    link.href = 'https://www.trainline.fr/search/' + [from,to].map(encodeURIComponent).join('/') + '/' + when.day + '-' + when.time + '#auto&nosort';
+    const preview = new URLSearchParams({arrivee:arrival.day+'T'+arrival.time,origine:origin,destination});
+    link.href = 'https://www.trainline.fr/search/' + [from,to].map(encodeURIComponent).join('/') + '/' + when.day + '-' + when.time +
+      '#auto&nosort&' + preview;
     return link;
   }
 
-  function priceControl(journey, key, parent, number) {
+  function priceControl(item, journey, key, parent, number) {
     const full = !number;
     const caption = 'Billet ' + (number || 'entier');
     const endpoints = ticketEndpoints(journey,full);
@@ -749,7 +782,11 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     const display = node('span','',field);
     display.className = 'fare-display';
     display.setAttribute('aria-hidden','true');
-    renderFareNote(control,key,'Billet ' + relation);
+    renderFareNote(control,key,'Billet ' + relation,{
+      onUpdate(value) {
+        if (isSoldOutNote(value)) changeDismissal(item.key,true);
+      }
+    });
     function updateFare() {
       const value = input.value.trim();
       const amount = cents(value);
@@ -765,7 +802,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       prices[key] = input.value.trim();
       updateFare();
       save(storageKey + '-prices', prices);
-      if (!wasPriced && storedPrice(key) !== null) applyFilter();
+      if (wasPriced !== (storedPrice(key) !== null)) applyFilter();
       else updatePriceLabels();
       updateResearchLists();
       remember();
@@ -776,7 +813,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     });
     function showRequestedTimes(departure,arrival) {
       const active = Boolean(departure || arrival);
-      schedule.hidden = active;
+      schedule.hidden = full && active;
       preview.hidden = !active;
       preview.textContent = active ? 'Souhaité · ' + (departure || '…') + ' → ' + (arrival || '…') : '';
       link.title = active ? 'Horaire du billet actuel · ' + schedule.textContent : '';
@@ -850,7 +887,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       refresh();
       if (changed) {
         save(storageKey + '-notes',notes);
-        onUpdate?.();
+        onUpdate?.(value);
         remember();
       }
     }
@@ -862,7 +899,6 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
       finish();
-      text.focus({preventScroll:true});
     });
   }
 
@@ -1070,7 +1106,9 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       const link = groupedShortcut(indexes);
       return {link,index:Number(link.querySelector('select').value)};
     });
-    shortcutsByTime.sort((a,b) => compareJourneyTimes(state.entries[a.index],state.entries[b.index]) || a.index-b.index);
+    const completeFare = index => Number(rowNodes[index].shortcut.dataset.completeFare ?? Infinity);
+    shortcutsByTime.sort((a,b) => completeFare(a.index) - completeFare(b.index) ||
+      compareJourneyTimes(state.entries[a.index],state.entries[b.index]) || a.index-b.index);
     const links = shortcutsByTime.map(({link}) => link);
     shortcutStrip.hidden = !links.length && resetShortcuts.hidden;
     links.push(resetShortcuts);
@@ -1174,7 +1212,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       row.refreshRecap();
     }
     updateShortcuts();
-    overview.update(state.entries.filter(item => !state.dismissals?.[item.key]?.dismissed),searchIdentity(state.search));
+    overview.update(state.entries.filter((item,index) => !rowNodes[index].card.hidden),searchIdentity(state.search));
   }
 
   function setCuts(item,row,keys,focusChoice) {
@@ -1224,6 +1262,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       button.addEventListener('click', () => restoreOvernight(item,row,choice));
       return;
     }
+    explainTicketAction(button,selected ? ticketHelp.join : ticketHelp.split);
     button.addEventListener('click', () => toggleCut(item,row,choice.key));
   }
 
@@ -1295,6 +1334,10 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
         return previousCuts.some(cut => cut.index === suffixIndex + index - afterIndex && cut.stop === stop);
       }).map(choice => choice.key);
     }
+    retainAlternativeFares(item,journey,choices);
+  }
+
+  function retainAlternativeFares(item,journey,choices) {
     const cuts = choices.filter(choice => savedCuts[journey.key].includes(choice.key));
     for (const part of ticketsFor(journey.legs,cuts)) {
       const previous = portionKey(item,part.route);
@@ -1330,7 +1373,8 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     const {from,to} = part.route;
     const details = node('details','',parent);
     details.className = 'alternatives';
-    node('summary','Alternatives · billet ' + (number || 'entier'),details);
+    const summary = node('summary','Alternatives · billet ' + (number || 'entier'),details);
+    explainTicketAction(summary,ticketHelp.alternative);
     const form = node('form','',details);
     form.className = 'alternative-form';
     const stations = node('p','',form);
@@ -1559,6 +1603,102 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     return {key,control,reveal};
   }
 
+  let transferFieldCount = 0;
+
+  function renderTransferMove(item,row,parent,index) {
+    const details = node('details','',parent);
+    details.className = 'transfer-move';
+    details.style.setProperty('--ride-color',row.trainColors[index + 1]);
+    const summary = node('summary','Déplacer corresp.',details);
+    summary.setAttribute('aria-label','Déplacer la correspondance');
+    explainTicketAction(summary,ticketHelp.move);
+    let controller;
+    details.addEventListener('toggle',() => {
+      if (!details.open) {
+        controller?.abort();
+        return;
+      }
+      if (details.querySelector('form')) return;
+      const minimum = state.search.minTransfer ?? defaultMinimumTransfer;
+      const day = state.search.day;
+      const candidates = transferStationChoices(item.legs,index,minimum);
+      const suggestions = candidates.map(({station,arrival,departure}) => [stationName(station),
+        ticketTimes(arrival,station,departure,station,day) + ' · ' +
+        Math.round((Date.parse(departure) - Date.parse(arrival)) / 60000) + ' min']);
+      const form = node('form','',details);
+      form.className = 'transfer-move-form';
+      const field = node('input','',form);
+      field.type = 'text';
+      field.name = 'station';
+      field.placeholder = 'Gare de correspondance';
+      field.setAttribute('aria-label',field.placeholder);
+      field.autocomplete = 'off';
+      field.required = true;
+      const list = node('datalist','',form);
+      list.id = 'transfer-suggestions-' + (++transferFieldCount);
+      bindPlaceSuggestions(field,list,suggestions);
+      if (suggestions.length === 1) field.value = suggestions[0][0];
+      const submit = node('button','Vérifier',form);
+      submit.type = 'submit';
+      const output = node('p','',form);
+      output.className = 'transfer-move-status';
+      output.setAttribute('role','status');
+      const showCandidate = () => {
+        const candidate = suggestions.find(([name]) => normalizedName(name) === normalizedName(field.value));
+        output.textContent = candidate ? candidate[1] : '';
+      };
+      showCandidate();
+      field.addEventListener('input',() => {
+        controller?.abort();
+        showCandidate();
+      });
+      form.addEventListener('submit',async event => {
+        event.preventDefault();
+        const query = field.value.trim();
+        if (!query) return;
+        row.alternativeRequest?.abort();
+        const request = new AbortController();
+        controller = row.alternativeRequest = request;
+        const {signal} = request;
+        const deadline = setTimeout(() => request.abort('timeout'),searchTimeout);
+        const criteria = state.search;
+        submit.disabled = true;
+        output.textContent = 'Vérification des deux trains…';
+        try {
+          const journey = await moveTransfer(item.legs,index,query,criteria,signal);
+          if (signal.aborted || state.search !== criteria || !details.isConnected) return;
+          if (!journey) {
+            output.textContent = 'Correspondance indisponible avec les deux mêmes trains à cette gare.';
+            return;
+          }
+          const choices = splitChoices(journey.legs,sameStation);
+          if (!Array.isArray(savedCuts[journey.key])) {
+            const previous = row.choices.filter(choice => row.cutKeys.includes(choice.key));
+            savedCuts[journey.key] = choices.filter(choice => previous.some(cut => cut.index === choice.index &&
+              (cut.stop && choice.stop ? sameStation(cut.stop,choice.stop) && cut.stop.arrival === choice.stop.arrival :
+                !cut.stop && !choice.stop))).map(choice => choice.key);
+          }
+          retainAlternativeFares(item,journey,choices);
+          save(storageKey + '-cuts',savedCuts);
+          save(storageKey + '-prices',prices);
+          save(storageKey + '-notes',notes);
+          addEntries([journey],state.notice,true);
+          remember();
+          const position = visibleEntry(journey.key);
+          output.textContent = 'Correspondance à ' + stationName(journey.legs[index].to) + ' affichée.';
+          if (position !== -1) goToJourney(position,true);
+        } catch (error) {
+          if (!signal.aborted) output.textContent = error.message;
+        } finally {
+          clearTimeout(deadline);
+          if (signal.reason === 'timeout') output.textContent = 'La vérification a expiré.';
+          showRateLimit(output,signal);
+          submit.disabled = false;
+        }
+      });
+    });
+  }
+
   function renderTransfer(item,row,parent,transfer,choice,selected = false) {
     const price = transfer.overnight ? row.nightPrices.get(transfer.legIndex) : null;
     const overnightRow = price && selected ? node('div','',parent) : null;
@@ -1579,6 +1719,8 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       if (transfer.stationTravelTime) label.append(' · Transfert ' + transfer.stationTravelTime);
     }
     cutButton(group,item,row,choice,selected);
+    if (!transfer.overnight && !item.pending && item.legs.slice(choice.index,choice.index + 2)
+      .every(leg => leg.tripId && !leg.manual)) renderTransferMove(item,row,group,choice.index);
     if (overnightRow) {
       node('div','',overnightRow).append(price.control);
     } else if (price) {
@@ -1868,7 +2010,10 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       }
       if (cuts.length) {
         const {sum,incomplete} = fareSummary(item,row);
-        if (!incomplete) addNote('Total des billets',fareText(sum));
+        if (!incomplete) {
+          if (!tableBody) lines.push('');
+          addNote('Total des billets',fareText(sum));
+        }
         const entire = fareText(storedPrice(fullKey(item)));
         if (entire) addNote(item.pending ? 'Partie saisie' : 'Billet entier',entire);
         const wholeComment = notes[fullKey(item)];
@@ -1920,6 +2065,62 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     return refresh;
   }
 
+  function renderCreateConnection(item,row,parent,choice) {
+    const button = node('button','Créer corresp.',parent);
+    button.type = 'button';
+    button.className = 'create-connection';
+    explainTicketAction(button,ticketHelp.connect);
+    const status = node('small','',parent);
+    status.className = 'same-day-status';
+    status.setAttribute('role','status');
+    const list = node('ul','',parent);
+    list.className = 'connection-options';
+    button.addEventListener('click',async () => {
+      row.alternativeRequest?.abort();
+      const controller = new AbortController();
+      row.alternativeRequest = controller;
+      const {signal} = controller;
+      const deadline = setTimeout(() => controller.abort('timeout'),searchTimeout);
+      const criteria = state.search;
+      const prefix = [...item.legs.slice(0,choice.index),clipLeg(item.legs[choice.index],{to:choice.stop})];
+      const to = item.legs.at(-1).to;
+      button.disabled = true;
+      status.textContent = 'Recherche après ' + stationName(choice.station) + '…';
+      list.replaceChildren();
+      try {
+        const journeys = await findConnectionsFromCut(prefix,to,criteria,signal);
+        if (signal.aborted || state.search !== criteria || !parent.isConnected) return;
+        status.textContent = journeys.length ? 'Choisir la suite du trajet' : 'Aucun autre train trouvé depuis cette gare.';
+        for (const journey of journeys) {
+          const first = journey.legs[prefix.length], last = journey.legs.at(-1);
+          const hours = ticketTimes(first.startTime,first.from,last.endTime,last.to,criteria.day);
+          const service = journeySequence([first],criteria.day)[0].reference;
+          const option = node('button',hours + ' · ' + service,node('li','',list));
+          option.type = 'button';
+          option.title = 'Ajouter la variante jusqu’à ' + stationName(last.to);
+          option.addEventListener('click',() => {
+            if (state.search !== criteria) return;
+            retainAlternative(item,row,{journey},{prefix,suffix:[]});
+            save(storageKey + '-cuts',savedCuts);
+            save(storageKey + '-prices',prices);
+            save(storageKey + '-notes',notes);
+            addEntries([journey],state.notice,true);
+            const index = visibleEntry(journey.key);
+            if (index !== -1) goToJourney(index,true);
+            remember();
+          });
+        }
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      } finally {
+        clearTimeout(deadline);
+        if (signal.reason === 'timeout') status.textContent = 'La recherche de correspondance a expiré.';
+        showRateLimit(status,signal);
+        button.disabled = false;
+      }
+    });
+  }
+
   function renderTicketPlan(item,row) {
     row.wholeFare.showRequestedTimes('','');
     row.itinerary.replaceChildren();
@@ -1954,7 +2155,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
         actions.className = 'ticket-actions';
         const key = portionKey(item,part.route);
         row.tickets.push({key});
-        fare = priceControl(part.route,key,actions,number);
+        fare = priceControl(item,part.route,key,actions,number);
       } else group.append(row.whole);
       if (!item.pending) renderAlternatives(sequence,item,row,part,number,fare);
       if (!part.cut) continue;
@@ -1966,6 +2167,9 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
         divider.className = 'transfer-step ticket-cut';
         stationText(node('strong','',divider),part.cut.station,name => 'Billets séparés à ' + name);
         cutButton(divider,item,row,part.cut,true);
+        if (part.cut.stop && !item.pending && item.legs[part.cut.index].tripId && !item.legs[part.cut.index].manual) {
+          renderCreateConnection(item,row,divider,part.cut);
+        }
       }
     }
 
@@ -2020,11 +2224,15 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       ? -1 : state.entries.findIndex(item => item.key === restoredForNavigation);
     const candidates = [];
     const priced = new Set();
+    const shownForFare = new Set();
     for (const [index,item] of state.entries.entries()) {
       if (dismissedJourneys.has(item.key)) continue;
-      if (notes[favoriteKey(item)] || storedPrice(fullKey(item)) !== null || pricedTickets(rowNodes[index]).length) priced.add(index);
+      const hasFare = storedPrice(fullKey(item)) !== null || pricedTickets(rowNodes[index]).length > 0;
+      const favorite = notes[favoriteKey(item)];
+      if (favorite || hasFare) priced.add(index);
       const shows = item.alternative || item.legs.some(leg => leg.manual) || matchesMode(item.legs,state.filter) &&
         (!state.direct || rowNodes[index].changes === 0 || item.alternativeVia);
+      if (hasFare && !shows && !favorite) shownForFare.add(index);
       if (shows || priced.has(index)) candidates.push(index);
     }
     const matching = new Set(candidates.filter(index => {
@@ -2069,7 +2277,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     const dismissed = dismissedItems.length;
     const total = state.entries.length - dismissed;
     const shown = revealHidden ? visible.length + total - ordered.length : visible.length;
-    onFilter({visible:shown,matched:ordered.length,total,dismissed,
+    onFilter({visible:shown,shownForFare:visible.filter(index => shownForFare.has(index)).length,matched:ordered.length,total,dismissed,
       excluded:total - candidates.length,revealed:revealHidden,mode:state.filter,direct:state.direct,
       sleeperOnly:state.search.sleeperOnly});
     if (expanded && remaining) return ordered.find(index => !firstResults.includes(index));
@@ -2082,12 +2290,19 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     if (!items.length) dismissedDetails.open = false;
     const label = items.length + (items.length === 1 ? ' proposition écartée' : ' propositions écartées');
     if (dismissedCount.textContent !== label) dismissedCount.textContent = label;
+    const entries = items.map(item => {
+      const row = rowNodes[state.entries.indexOf(item)];
+      const keys = [fullKey(item),...row.tickets.map(ticket => ticket.key)];
+      return {item,soldOut:keys.map(key => notes[key]).find(isSoldOutNote) || ''};
+    });
     const previous = [...dismissedList.children];
-    if (previous.length === items.length && items.every((item,index) => previous[index].dataset.key === item.key)) return;
+    if (previous.length === entries.length && entries.every(({item,soldOut},index) =>
+      previous[index].dataset.key === item.key && previous[index].dataset.soldOut === soldOut)) return;
     dismissedList.replaceChildren();
-    for (const item of items) {
+    for (const {item,soldOut} of entries) {
       const line = node('li','',dismissedList);
       line.dataset.key = item.key;
+      line.dataset.soldOut = soldOut;
       const [departure,arrival] = item.times.split(' → ');
       const open = node('button','',line);
       open.type = 'button';
@@ -2102,6 +2317,10 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       node('strong',arrival,times);
       open.append(' ');
       node('span',stationName(item.legs.at(-1).to),open).className = 'dismissed-station';
+      if (soldOut) {
+        open.append(' · ');
+        node('span',soldOut,open).className = 'dismissed-sold-out';
+      }
       open.setAttribute('aria-label','Rétablir et voir le trajet · ' + open.textContent);
       open.addEventListener('click', event => {
         const index = state.entries.findIndex(entry => entry.key === item.key);
@@ -2194,6 +2413,12 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     const key = favoriteKey(item);
     shortcut.toggleAttribute('data-favorite',Boolean(notes[key]));
     shortcut.title = 'Appui prolongé ou touche Espace pour modifier le favori';
+    shortcut.addEventListener('pointerenter',event => {
+      if (event.pointerType !== 'touch') overview.previewShortcut(item.key);
+    });
+    shortcut.addEventListener('pointerleave',event => {
+      if (event.pointerType !== 'touch') overview.previewShortcut(null);
+    });
     bindFavorite(shortcut,() => {
       if (notes[key]) delete notes[key];
       else notes[key] = '★';
@@ -2224,11 +2449,20 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     row.className = 'comparison-summary';
     const voyage = node('td','',row);
     const headingLine = node('div','',voyage);
-    const choose = node('a',item.times,headingLine);
+    const firstLeg = item.legs[0];
+    const departureDay = localDateTime(new Date(firstLeg.startTime),firstLeg.from.tz).day;
+    const calendarDate = formatTravelDate(new Date(departureDay),longDate).toLocaleLowerCase('fr');
+    const calendarLabel = 'Ajouter au calendrier · ' + from + ' → ' + to + ' · ' + calendarDate + ' · Raccourci « Trajet au calendrier »';
+    const choose = node('a','',headingLine);
     choose.className = 'journey-pick';
     choose.href = calendarShortcutURL(item,stationName);
-    choose.title = 'Ajouter au calendrier avec le raccourci Trajet au calendrier';
-    choose.setAttribute('aria-label',item.times + ' · Ajouter au calendrier');
+    choose.title = calendarLabel;
+    choose.setAttribute('aria-label',calendarLabel);
+    node('span',item.times,choose).className = 'journey-pick-times';
+    const calendarIcon = node('img','',choose);
+    calendarIcon.className = 'journey-pick-icon';
+    calendarIcon.src = 'icones/new_event.svg';
+    calendarIcon.alt = calendarLabel;
     if (mark.nodeType === Node.ELEMENT_NODE) headingLine.className = 'journey-time-line';
     const category = node('div','',headingLine);
     category.className = 'journey-category';
@@ -2297,7 +2531,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     mapButton.addEventListener('click', () => toggleDetail(index));
     const whole = node('div','',summary);
     whole.className = 'ticket-actions';
-    const wholeFare = priceControl(ticket(item.legs),fullKey(item),whole,item.pending ? 'saisi' : undefined);
+    const wholeFare = priceControl(item,ticket(item.legs),fullKey(item),whole,item.pending ? 'saisi' : undefined);
     const total = node('div','',whole);
     total.className = 'row-split-total';
     total.hidden = true;

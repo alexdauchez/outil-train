@@ -1,6 +1,7 @@
 import {categoryMark} from './rail-category.js?v=2';
-import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js';
+import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js?v=3';
 import {compareJourneyTimes} from './journey-actions.js?v=6';
+import {createRailReroute} from './rail-reroute.js';
 
 function samePath(a,b) {
   // Mesures en mètres au sol. Comparer les lignes dans les deux sens protège les bifurcations.
@@ -24,23 +25,26 @@ function samePath(a,b) {
   return follows(a,b) && follows(b,a);
 }
 
-export function createOverview({decode,loadLegGeometry,createJourneyMap,stationName,changesIn,select,price,filterShortcuts}) {
+export function createOverview({decode,loadLegGeometry,createJourneyMap,stationName,changesIn,select,price,filterShortcuts,setVia}) {
   const root = document.querySelector('#route-overview');
   const canvas = root.querySelector('.overview-map'), caption = root.querySelector('summary');
   const schedule = root.querySelector('.overview-schedule'), choices = root.querySelector('.overview-choices');
   const times = root.querySelector('.overview-times');
-  let map, layer, labels, frame, scope, visible = false, busy = false, userMoved = false, selectedKey;
+  let map, layer, labels, reroute, frame, scope, visible = false, busy = false, userMoved = false, selectedKey;
   let entries = [], groups = [];
   let paused = false, drawings = new WeakMap();
   let resolved = new WeakMap();
   let shapes = new WeakMap(), attempted = new WeakSet();
   const colors = ['#103b86','#733410','#751557','#005c40','#49328c','#a12427','#00596a','#463426'];
-  let hoveredKey, hoveredControl, focusedKey, displayedGroup;
+  let hoveredKey, hoveredControl, focusedKey, shortcutKey, displayedGroup;
   const body = root.querySelector('.overview-body');
   const dialog = document.querySelector('#overview-dialog');
   const sizeButton = body.querySelector('.overview-size');
   function resizeMap() {
-    if (!map || !canvas.clientHeight) return;
+    if (!map) return;
+    if (dialog.open) map.scrollWheelZoom.enable();
+    else map.scrollWheelZoom.disable();
+    if (!canvas.clientHeight) return;
     map.invalidateSize({animate:false});
     if (!userMoved && layer.getBounds().isValid()) {
       map.fitBounds(layer.getBounds(),{padding:[15,15],maxZoom:13,animate:false});
@@ -49,6 +53,7 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
   new ResizeObserver(resizeMap).observe(canvas);
   function compact(focus = true) {
     if (body.parentNode !== dialog) return;
+    reroute?.close();
     if (dialog.open) dialog.close();
     root.append(body);
     sizeButton.textContent = 'Agrandir la carte';
@@ -85,7 +90,8 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
     const byKey = key => key && groups.find(g => g.items.some(item => item.key === key));
     const selected = byKey(selectedKey);
     const hovered = byKey(hoveredKey);
-    const active = hovered || byKey(focusedKey) || selected;
+    const shortcut = byKey(shortcutKey);
+    const active = hovered || (shortcut?.stroke ? shortcut : null) || byKey(focusedKey) || selected;
     const preview = !dialog.open && root.open && canvas.contains(hoveredControl) ? hovered : null;
     applyRouteFilter(selected,preview);
     for (const group of groups) {
@@ -203,7 +209,7 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
   };
   function showTimes(group) {
     selectedKey = group?.items[0].key;
-    hoveredKey = hoveredControl = focusedKey = null;
+    hoveredKey = hoveredControl = focusedKey = shortcutKey = null;
     highlight();
   }
 
@@ -247,14 +253,20 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
 
   function draw() {
     frame = 0;
-    if (root.hidden || !root.open || !entries.length) return;
+    if (root.hidden || !root.open || !entries.length || reroute?.dragging) return;
     if (!map) {
       map = createJourneyMap(canvas);
+      if (dialog.open) map.scrollWheelZoom.enable();
       layer = L.featureGroup().addTo(map);
       labels = L.layerGroup().addTo(map);
+      reroute = createRailReroute(map,body.querySelector('.rail-reroute'),{
+        useVia(name) { compact(false); setVia(name); },
+        onDragEnd:redraw
+      });
       map.on('moveend zoomend resize',placeLabels);
       map.on('dragstart',() => { userMoved = true; });
       canvas.addEventListener('pointerdown',() => { userMoved = true; });
+      canvas.addEventListener('wheel',() => { if (dialog.open) userMoved = true; },{passive:true});
     }
     map.invalidateSize();
     if (canvas.contains(hoveredControl)) hoveredKey = hoveredControl = null;
@@ -300,8 +312,7 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
       if (choices.children[i] !== button) choices.insertBefore(button,choices.children[i] || null);
       if (group.unmapped) return;
       group.stroke = L.polyline(group.lines,{color,weight:4,interactive:false}).addTo(layer);
-      const hit = L.polyline(group.lines,{weight:16,opacity:0}).addTo(layer).on('click',() => showTimes(group));
-      bindRouteHover(hit.getElement(),key);
+      group.hit = L.polyline(group.lines,{weight:16,opacity:0}).addTo(layer).on('click',() => showTimes(group));
     });
     for (const [key,button] of buttons) {
       if (hoveredKey === key) hoveredKey = hoveredControl = null;
@@ -310,7 +321,15 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
     }
     if (!userMoved && layer.getBounds().isValid()) map.fitBounds(layer.getBounds(),{padding:[15,15],maxZoom:13,animate:false});
     if (selectedKey && !groups.some(group => group.items.some(item => item.key === selectedKey))) selectedKey = null;
-    for (const group of groups) if (group.stroke) addLabel(group);
+    let canReroute = false;
+    for (const group of groups) {
+      const path = group.hit?.getElement();
+      if (!path) continue;
+      bindRouteHover(path,group.items[0].key);
+      if (reroute.bind(path,group.items[0])) canReroute = true;
+      addLabel(group);
+    }
+    reroute.setAvailable(canReroute);
     placeLabels();
     highlight();
     enrich();
@@ -319,7 +338,7 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
     if (!frame) frame = requestAnimationFrame(draw);
   }
   async function enrich() {
-    if (busy || paused || (!visible && !dialog.open) || !root.open || root.hidden || document.hidden) return;
+    if (busy || paused || reroute?.enabled || (!visible && !dialog.open) || !root.open || root.hidden || document.hidden) return;
     const leg = entries.flatMap(item => item.legs).find(leg =>
       leg.geometryItineraryId && !resolved.has(leg) && !shape(leg).exact && !attempted.has(leg));
     if (!leg) return;
@@ -352,10 +371,11 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
   });
   function update(items,identity) {
     if (scope !== identity) {
+      reroute?.close();
       scope = identity;
       paused = false;
       userMoved = false;
-      selectedKey = hoveredKey = hoveredControl = focusedKey = null;
+      selectedKey = hoveredKey = hoveredControl = focusedKey = shortcutKey = null;
       applyRouteFilter(null);
       shapes = new WeakMap();
       attempted = new WeakSet();
@@ -367,5 +387,13 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
     if (!items.length) { schedule.replaceChildren(); choices.replaceChildren(); groups = []; labels?.clearLayers(); layer?.clearLayers(); }
     redraw();
   };
-  return {update,resetSelection:() => showTimes(null)};
+  return {
+    update,
+    resetSelection:() => showTimes(null),
+    previewShortcut(key) {
+      if (shortcutKey === key) return;
+      shortcutKey = key;
+      if (root.open) highlight();
+    }
+  };
 }

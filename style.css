@@ -171,6 +171,7 @@ button:disabled { opacity: .6; cursor: wait; }
 #comparison-dismissed-list li { padding: .38rem 0; }
 #comparison-dismissed-list li + li { border-top: 1px solid var(--summary-bg); }
 .dismissed-station { color: #cfcfd2; }
+.dismissed-sold-out { color: var(--fare-accent); font-weight: 750; }
 .dismissed-times { color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .restore-dismissed-journey { font-weight: 750; }
 .open-dismissed-journey {
@@ -277,7 +278,7 @@ button:disabled { opacity: .6; cursor: wait; }
   height: 1em;
 }
 .journey-shortcut > .conventional {
-  background: url('icones/hors_grande_vitesse_pastille.svg') center / contain no-repeat;
+  background: url('icones/hors_grande_vitesse_pastille.svg?v=2') center / contain no-repeat;
   -webkit-mask: none;
   mask: none;
 }
@@ -332,7 +333,11 @@ button:disabled { opacity: .6; cursor: wait; }
 #comparison .comparison-detail-row td { padding-block: .65rem; }
 .comparison-detail-row #map { height: clamp(19rem, 54vh, 34rem); min-height: 0; isolation: isolate; }
 .journey-pick, .journey-night-date { font-size: var(--journey-heading-size); font-weight: 750; }
-.journey-pick { background: none; color: inherit; text-align: left; padding: 0; min-height: 0; }
+.journey-pick { display: inline-flex; align-items: center; gap: .3em; position: relative; background: none;
+  color: inherit; text-align: left; text-decoration: none; padding: 0; min-height: 0; }
+.journey-pick::after { content: ''; position: absolute; inset-inline: 0; inset-block-end: .12em;
+  border-block-end: 1px dotted currentColor; pointer-events: none; }
+.journey-pick-icon { flex: none; width: .98em; height: .98em; filter: invert(1); }
 .journey-night-date { display: block; margin-bottom: .35rem; color: var(--text); }
 .route-durations span { display: inline-block; white-space: nowrap; }
 #comparison .compact-notation { display: none; }
@@ -367,6 +372,16 @@ button:disabled { opacity: .6; cursor: wait; }
 .transfer-step > strong { flex-basis: 100%; min-width: 0; }
 .transfer-step .night-icon { --night-icon-size: 13px; }
 .booking-night { text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: .18em; }
+.transfer-move { color: #c7c7c7; }
+.transfer-move[open] { flex-basis: 100%; }
+.transfer-move > summary { cursor: pointer; font-weight: 750; padding: .2rem .25rem; }
+.transfer-move-form { background: transparent; padding: .25rem 0 0; gap: .35rem; }
+.transfer-move-form input { width: 14rem; max-width: 100%; }
+.transfer-move-status { flex-basis: 100%; color: var(--text); margin: 0; }
+.transfer-move-status:empty { display: none; }
+@supports (color: color-mix(in srgb, black 45%, white)) {
+  .transfer-move { color: color-mix(in srgb, var(--ride-color) 45%, white); }
+}
 .transfer-duration { white-space: nowrap; }
 .same-day-status { flex-basis: 100%; color: #d3d3d3; }
 .same-day-status:empty { display: none; }
@@ -375,6 +390,11 @@ button:disabled { opacity: .6; cursor: wait; }
   margin-inline-end: calc(.55rem - var(--ticket-gap) - max(0px,(var(--fare-size) - 8rem) / 2));
 }
 .transfer-step.ticket-cut { border-bottom: 1px solid #ffffff80; }
+.create-connection { min-height: 1.8rem; padding: .08rem .4rem; font-weight: 750; }
+.connection-options { display: flex; flex-wrap: wrap; gap: .35rem; flex-basis: 100%; padding: 0; margin: 0; list-style: none; }
+.connection-options:empty { display: none; }
+.connection-options button { min-height: 1.85rem; padding: .2rem .45rem; }
+
 .change-count { display: inline-block; border-radius: .25rem; padding: 0 .28rem; font-weight: 750; }
 .cut-toggle { display: inline-flex; align-items: center; gap: .32em; min-height: 1.8rem; padding: .08rem .25rem;
   background: transparent; color: #fff; font-weight: 750; font-style: italic; }
@@ -415,6 +435,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .change-tier-3 { --change-color: #ffd2a9; --change-bg: #653114; }
 .change-tier-4 { --change-color: #ffccd6; --change-bg: #5e2635; }
 .change-tier-5 { --change-color: #ffd8df; --change-bg: #791b34; }
+.change-tier-6 { --change-color: #ffe4dd; --change-bg: #8b2a25; }
+.change-tier-7 { --change-color: #ffe3ea; --change-bg: #621527; }
 .change-count { color: var(--change-color, inherit); background: var(--change-bg, var(--control)); }
 .comparison-note:empty { display: none; }
 .fare-control { display: grid; justify-items: center; gap: .3rem; }
@@ -424,6 +446,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .ticket-group .seller-caption { color: var(--ticket-accent, var(--text)); }
 .seller-caption::after { content: ''; flex: none; width: .8em; height: .8em; background: currentColor; mask: url('icones/click.svg') center / contain no-repeat; }
 .seller-times { color: #d3d3d3; font-size: .84em; font-weight: 550; font-variant-numeric: tabular-nums; }
+.seller-portion { min-width: 0; font-size: .76em; line-height: 1.25; overflow-wrap: anywhere; }
+.seller-portion-hours { color: var(--text); white-space: nowrap; }
 .alternative-times { text-align: center; }
 .seller:hover { text-decoration-line: underline; }
 .fare-field { position: relative; width: 100%; max-width: 8rem; min-width: 0; }
@@ -440,12 +464,11 @@ button:disabled { opacity: .6; cursor: wait; }
 .fare-note button { min-height: 0; max-width: 100%; padding: 0 .2rem; background: transparent;
   color: #c7c7c7; font: inherit; }
 .fare-note button:not(.is-written) { font-style: italic; }
-.journey-pick, .fare-note button:not(.is-written), .open-dismissed-journey:hover {
+.fare-note button:not(.is-written), .open-dismissed-journey:hover {
   text-decoration-line: underline;
   text-decoration-style: dotted;
   text-underline-offset: .18em;
 }
-.journey-pick { text-decoration-thickness: 1px; }
 .fare-note button.is-written { color: var(--fare-accent); text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fare-note button.is-written:focus-visible { background: #f4d58a1a; }
 .fare-note textarea { display: block; width: 100%; padding: .2rem; font: inherit; text-align: center;
@@ -565,6 +588,10 @@ a { color: inherit; }
   text-shadow: 0 1px 3px #111, 0 0 2px #111; pointer-events: none;
 }
 
+.leaflet-bottom.leaflet-right { max-width: 100%; }
+.leaflet-container .leaflet-control-attribution {
+  max-width: 100%; overflow-x: auto; white-space: nowrap; touch-action: pan-x;
+}
 .leaflet-control-layers label { display: block; color: #252525; }
 .leaflet-control-layers input { min-height: 0; width: auto; margin-inline-end: .3rem; }
 
@@ -599,13 +626,15 @@ a { color: inherit; }
 body:has(#overview-dialog[open]) { overflow: hidden; }
 
 .overview-route-label { background: transparent; border: 0; }
-.overview-route-label span {
+.overview-route-label > span {
   --bubble: color-mix(in srgb, var(--route-color) 12%, white);
   position: absolute; border: 1px solid var(--route-color);
   border-radius: 6px; background: var(--bubble); color: var(--route-color);
   padding: 4px 6px; white-space: nowrap; font: 700 12px/1.2 system-ui,sans-serif;
 }
-.overview-route-label.is-active span { --bubble: var(--route-color); color: white; }
+.overview-route-label.is-active > span { --bubble: var(--route-color); color: white; }
+.route-label-category { display: inline-flex; vertical-align: middle; padding: 1px 2px; border-radius: 3px; }
+.overview-route-label:not(.is-active) .route-label-category { background: #28252a; }
 .overview-route-label::before {
   content: ''; position: absolute; top: -1px; left: 0; width: var(--leader-length); height: 2px;
   transform-origin: left center; transform: rotate(var(--leader-angle)); background: var(--route-color);
@@ -622,7 +651,7 @@ body:has(#overview-dialog[open]) { overflow: hidden; }
 
 .rail-speed {
   display: inline-block; width: 1.05em; height: 1.25em; vertical-align: -.2em;
-  background: currentColor;
+  background: var(--fare-accent);
   -webkit-mask: var(--rail-icon) center / contain no-repeat;
   mask: var(--rail-icon) center / contain no-repeat;
 }
@@ -630,3 +659,13 @@ body:has(#overview-dialog[open]) { overflow: hidden; }
 .rail-speed.regional { --rail-icon: url('icones/regional.svg'); width: .9em; height: 1em; vertical-align: -.1em; }
 .rail-speed.conventional { --rail-icon: url('icones/hors_grande_vitesse.svg'); }
 .check > .rail-speed { width: .9em; height: 1em; }
+
+#route-overview .rail-reroute { display: none; }
+.rail-reroute { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-block-end: .35rem; }
+.rail-reroute button { font: inherit; font-size: .86rem; padding: .3rem .55rem; min-height: 2rem; }
+.rail-reroute button { background: var(--fare-accent); color: #141216; }
+.rail-reroute > button[aria-pressed=true] { outline: 2px solid currentColor; outline-offset: -4px; }
+.rail-reroute-notice { font-size: .86rem; }
+.rail-reroute-stations { display: flex; flex-wrap: wrap; gap: .35rem; }
+.rail-reroute :is(span,div):empty { display: none; }
+.overview-rerouting .overview-reroute-source { cursor: grab; touch-action: none; }

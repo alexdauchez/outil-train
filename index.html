@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=123">
+<link rel="stylesheet" href="style.css?v=131">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=132.8"></script>
+<script type="module" src="app.js?v=133.13"></script>
 </head>
 <body>
 <header>
@@ -129,6 +129,11 @@
     <div class="overview-body">
       <button class="overview-size" type="button" aria-haspopup="dialog">Agrandir la carte</button>
       <div class="overview-map" aria-label="Carte des parcours"></div>
+      <div class="rail-reroute">
+        <button type="button" aria-pressed="false">Déplacer le tracé</button>
+        <span class="rail-reroute-notice" role="status"></span>
+        <div class="rail-reroute-stations"></div>
+      </div>
       <div class="overview-controls">
         <div class="overview-choices" aria-label="Parcours"></div>
         <div class="overview-times">

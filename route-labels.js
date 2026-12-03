@@ -56,7 +56,12 @@ export function journeyLabel(item,count,position,caption,interactive = false) {
   const bubble = document.createElement('span');
   bubble.textContent = item.times+' · '+changes;
   const mark = categoryMark(item.category);
-  if (mark.nodeType === Node.ELEMENT_NODE) bubble.append(' · ',mark);
+  if (mark.nodeType === Node.ELEMENT_NODE) {
+    const category = document.createElement('span');
+    category.className = 'route-label-category';
+    category.append(mark);
+    bubble.append(' ',category);
+  }
   const description = uncertain ? 'Correspondances à préciser' : count+' correspondance'+(count===1?'':'s');
   const title = [item.times,description,categoryLabel(item.category),caption].filter(Boolean).join(' · ');
   const icon = L.divIcon({className:'overview-route-label',html:bubble,iconSize:[0,0],iconAnchor:[0,0]});
