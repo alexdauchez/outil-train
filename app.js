@@ -1,7 +1,7 @@
 import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js?v=3';
 import {highSpeedLabel,conventionalLabel,categoryMark} from './rail-category.js?v=2';
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=126';
+import {createComparison, upperFirst} from './comparison.js?v=131';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';
@@ -27,7 +27,7 @@ const placeFields = [el('from'),el('to'),viaField];
 
 const tabControls = 'a, button, input, select, summary, textarea, [tabindex]';
 const tabFields = ':is(#search, .alternative-form) input:not([type=checkbox], [type=radio]), ' +
-  '#date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input, .manual-number, .arrival-shortcut select, .journey-dismiss, #undo-dismiss-journey, #comparison-dismissed-count, .restore-dismissed-journey, .open-dismissed-journey, #comparison-more, #comparison-results button, .rail-reroute button';
+  '#comparison-title a, #show-route-overview, #date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input, .manual-number, .arrival-shortcut select, .journey-dismiss, #undo-dismiss-journey, #comparison-dismissed-count, .restore-dismissed-journey, .open-dismissed-journey, #comparison-more, #comparison-results button, .rail-reroute button';
 function restrictTabStops() {
   for (const control of document.querySelectorAll(tabControls)) {
     if (control.getAttribute('tabindex') !== '-1' && !control.matches(tabFields)) control.tabIndex = -1;
@@ -176,18 +176,18 @@ function bindPlaceSuggestions(field,list,priority = []) {
   field.addEventListener('blur',() => closePlaceSuggestions(field,list));
 }
 for (const field of placeFields) bindPlaceSuggestions(field,el(field.id + '-suggestions'));
-const comparison = createComparison({node, decode, loadLegGeometry, createJourneyMap, localDateTime,
+const comparison = createComparison({node, decode, loadLegGeometry, createJourneyMap, localDateTime, cityStationRadiusKm,
   setVia(name) {
     viaField.value = name;
     viaField.dispatchEvent(new Event('input',{bubbles:true}));
-    viaField.focus();
+    form.requestSubmit();
   }, stationName, stationText, journeySequence, rideColor, sameStation, normalizedName, distanceKm,
   changesIn:(legs) => changesIn(legs), findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, transferStationChoices, moveTransfer, findConnectionsFromCut, bindPlaceSuggestions, showRateLimit, searchTimeout, ticketTimes,
   describeJourney, journeyTime, matchesNightPreference, overnightCity,
   matchesMode:(legs,mode) => mode === 'all' || railOnly({legs},searchModes[mode].modes,isHighSpeed),
   currentDay:(zone) => localDateTime(new Date(),zone).day,
   meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch:restoreSearchForm,
-  onFilter({visible,shownForFare,matched,total,dismissed,excluded,revealed,mode,direct,sleeperOnly}) {
+  onFilter({visible,shownForFare,matched,total,dismissed,excluded,revealed,mode,direct,sleeperOnly,routeFiltered}) {
     if (!total && !dismissed) {
       const preferences = [sleeperOnly && 'couchettes',direct && 'direct',mode === 'classic' && conventionalLabel.toLowerCase(),
         mode === 'regional' && 'régional'].filter(Boolean);
@@ -203,7 +203,7 @@ const comparison = createComparison({node, decode, loadLegGeometry, createJourne
     const label = shownForFare && regular ? count(regular) + ' + ' + shownForFare + ' avec prix'
       : count(visible) + (shownForFare ? ' avec prix' : visible === 1 ? ' affiché' : ' affichés');
     comparisonResults.replaceChildren(label);
-    if (!hidden) return;
+    if (!hidden || routeFiltered) return;
     const filters = [];
     if (mode !== 'all') filters.push(categoryMark(searchModes[mode].label));
     if (direct) {
@@ -1710,7 +1710,7 @@ async function moveTransfer(legs,index,query,criteria,signal) {
   return describeJourney(joined,criteria.day);
 }
 
-async function findConnectionsFromCut(prefix,to,criteria,signal) {
+async function findConnectionsFromCut(prefix,to,criteria,signal,departureTime) {
   const before = prefix.at(-1), from = before.to;
   const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
   const day = localDateTime(new Date(before.endTime),from.tz).day;
@@ -1728,7 +1728,9 @@ async function findConnectionsFromCut(prefix,to,criteria,signal) {
   const stayHere = viaHere && stay === 'nuit';
   const earliest = Date.parse(before.endTime) + Math.max(minimum,viaHere ? Number(stay) || 0 : 0) * 60000;
   const followingDay = new Date(Date.parse(day) + 86400000).toISOString().slice(0,10);
-  const ready = stayHere ? Math.max(earliest,Date.parse(stationDate(followingDay,criteria.viaNextDeparture,from.tz))) : earliest;
+  const ready = Math.max(earliest,
+    stayHere ? Date.parse(stationDate(followingDay,criteria.viaNextDeparture,from.tz)) : earliest,
+    departureTime ? Date.parse(stationDate(stayHere ? followingDay : day,departureTime,from.tz)) : earliest);
   const modes = [searchModes.all];
   async function search(start) {
     const params = {time:new Date(start).toISOString(),radius:350,language:'fr',detailedLegs:false,
@@ -2674,7 +2676,7 @@ function createJourneyMap(container) {
 function bindTouchZoom(map) {
   const element = map.getContainer();
   const options = {capture:true,passive:false};
-  const excluded = '.leaflet-control,.leaflet-popup,.overview-route-label,.overview-rerouting .overview-reroute-source,button,a,input,select';
+  const excluded = '.leaflet-control,.leaflet-popup,.overview-route-label,button,a,input,select';
   let first, previous, gesture, suppress;
   const point = touch => map.mouseEventToContainerPoint(touch);
   function finish() {
@@ -2694,6 +2696,7 @@ function bindTouchZoom(map) {
     suppress = null;
     if (previous && time - previous.time < 400 &&
         Math.abs(at.x - previous.at.x) < 30 && Math.abs(at.y - previous.at.y) < 30) {
+      map.fire('touchzoomgesturestart');
       gesture = {at, zoom:map.getZoom(), moved:false, restoreDrag:map.dragging.enabled()};
       if (gesture.restoreDrag) map.dragging.disable();
       previous = first = null;

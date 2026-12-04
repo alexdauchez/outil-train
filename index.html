@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=131">
+<link rel="stylesheet" href="style.css?v=136">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=133.13"></script>
+<script type="module" src="app.js?v=133.19"></script>
 </head>
 <body>
 <header>
@@ -46,7 +46,7 @@
   </div>
 </header>
 <main>
-<form id="search" autocomplete="off">
+<form id="search" autocomplete="off" tabindex="-1">
   <div class="route-endpoints">
     <div class="station-field">
       <input id="from" class="station-query" aria-label="Gare de départ" placeholder="Gare de départ" required>
@@ -118,11 +118,17 @@
     <span id="direct-status" role="status"></span>
   </div>
   <div id="comparison-heading">
-    <button id="clear-results" class="research-remove" type="button" aria-label="Effacer les résultats affichés" title="Effacer les résultats affichés">×</button>
     <h2 id="comparison-title">
-      <span id="comparison-relation"></span>
-      <span id="comparison-date"></span>
+      <a href="#search" title="Revenir aux champs de recherche">
+        <span id="comparison-relation"></span>
+        <span id="comparison-date"></span>
+      </a>
     </h2>
+    <button id="show-route-overview" type="button" aria-controls="route-overview" aria-label="Revenir à la carte des parcours" title="Revenir à la carte des parcours" hidden>
+      <span aria-hidden="true">Carte</span>
+      <canvas width="160" height="112" aria-hidden="true" hidden></canvas>
+    </button>
+    <button id="clear-results" class="research-remove" type="button" aria-label="Effacer les résultats affichés" title="Effacer les résultats affichés">×</button>
   </div>
   <details id="route-overview" open hidden>
     <summary>Parcours sur la carte</summary>
@@ -149,7 +155,7 @@
       <button type="button" class="journey-shortcut-scroll-left" aria-label="Défiler vers la gauche" aria-controls="journey-shortcuts" hidden></button>
       <nav id="journey-shortcuts" aria-label="Accéder aux horaires des trajets">
         <div class="journey-shortcut-track">
-          <button id="all-route-shortcuts" type="button" aria-controls="journey-shortcuts" hidden>+autre(s) parcours</button>
+          <button id="all-route-shortcuts" type="button" aria-controls="journey-shortcuts comparison-table" hidden>+autre(s) parcours</button>
         </div>
       </nav>
       <button type="button" class="journey-shortcut-scroll-right" aria-label="Défiler vers la droite" aria-controls="journey-shortcuts" hidden></button>

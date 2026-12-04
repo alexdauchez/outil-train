@@ -48,7 +48,7 @@ async function calculateRailRoute(start,via,end,signal) {
   const response = await fetch('https://brouter.de/brouter?'+parameters,{signal,credentials:'omit'});
   if (!response.ok) {
     if (response.status === 400 && /no track found|not found|not mapp|waypoint/i.test(await response.text()))
-      throw new Error('BRouter ne trouve pas de tracé ferroviaire par ce point. Essayer de déposer la ligne plus près des voies.');
+      throw new Error('BRouter ne trouve pas de tracé ferroviaire par ce point. Essayer de déposer le point plus près des voies.');
     throw new Error('BRouter indisponible (HTTP '+response.status+').');
   }
   const geojson = await response.json();
@@ -58,7 +58,7 @@ async function calculateRailRoute(start,via,end,signal) {
   const snapped = distanceToLine(via,lineSegments(line));
   if (start.distanceTo(line[0]) > endpointOffset || end.distanceTo(line.at(-1)) > endpointOffset ||
       via.distanceTo(snapped) > waypointOffset) throw new Error('BRouter ne relie pas les gares par le point choisi.');
-  return {line,snapped,stations:viaCandidates(snapped,line,start,end)};
+  return {line,stations:viaCandidates(snapped,line,start,end)};
 }
 
 // Le geste reprend le seuil et l’annulation du déplacement de tracé de Carte Terrain.
@@ -72,8 +72,14 @@ export function createRailReroute(map,controls,{useVia,onDragEnd}) {
   pane.style.pointerEvents = 'none';
   const style = {pane:'rail-suggestion',interactive:false};
   const suggestion = L.layerGroup().addTo(map);
-  const hint = L.circleMarker([0,0],{...style,radius:6,color:'#fff',fillColor:'#14212a',fillOpacity:1});
-  let enabled = false, finishDrag, request, suppressedClick;
+  const handle = L.circleMarker([0,0],{...style,interactive:true,className:'rail-reroute-handle',
+    radius:15,color:'#111',weight:2,fillColor:'#e60087',fillOpacity:.2});
+  let enabled = false, finishDrag, request, suppressedClick, waypoint;
+  function grabHandle(event) {
+    if (waypoint) startDrag(event,waypoint.start,waypoint.end);
+  }
+  handle.on('add',() => handle.getElement().addEventListener('pointerdown',grabHandle));
+  map.on('zoomstart touchzoomgesturestart',() => finishDrag?.());
   canvas.addEventListener('click',event => {
     if (suppressedClick && performance.now() < suppressedClick.until &&
         map.mouseEventToContainerPoint(event).distanceTo(suppressedClick.point) < 20) {
@@ -87,6 +93,8 @@ export function createRailReroute(map,controls,{useVia,onDragEnd}) {
     canvas.classList.toggle('overview-rerouting',enabled);
     if (!enabled) {
       finishDrag?.();
+      waypoint = null;
+      handle.remove();
       request?.abort();
       request = null;
       suggestion.clearLayers();
@@ -109,9 +117,9 @@ export function createRailReroute(map,controls,{useVia,onDragEnd}) {
       if (request !== controller || controller.signal.aborted) return;
       L.polyline(result.line,{...style,color:'#111c25',weight:8}).addTo(suggestion);
       L.polyline(result.line,{...style,color:'#f9d782',weight:5}).addTo(suggestion);
-      L.circleMarker(result.snapped,{...style,radius:6,color:'#111c25',fillColor:'#f9d782',fillOpacity:1}).addTo(suggestion);
+      handle.bringToFront();
       notice.textContent = result.stations.length ? 'Tracé BRouter · Choisir une gare via pour chercher les horaires.'
-        : 'Tracé BRouter · Aucune gare du catalogue à proximité sur ce tracé.';
+        : 'Aucune gare à proximité sur ce tracé. Déplacer le point pour réessayer.';
       for (const name of result.stations) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -129,55 +137,60 @@ export function createRailReroute(map,controls,{useVia,onDragEnd}) {
     }
   }
 
+  function startDrag(event,start,end) {
+    if (!enabled || finishDrag || event.button !== 0 || !event.isPrimary) return;
+    suppressedClick = null;
+    const listeners = new AbortController();
+    const {signal} = listeners;
+    const wasDraggable = map.dragging.enabled();
+    const origin = map.mouseEventToContainerPoint(event);
+    let moved = false;
+    map.dragging.disable();
+    event.stopPropagation();
+    handle.setLatLng(map.containerPointToLatLng(origin)).addTo(map).bringToFront();
+
+    function finish(drop) {
+      listeners.abort();
+      finishDrag = null;
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      if (wasDraggable) map.dragging.enable();
+      if (drop) waypoint = {point:drop,start,end};
+      if (waypoint) handle.setLatLng(waypoint.point);
+      else handle.remove();
+      if (moved) onDragEnd();
+      if (drop) propose(start,drop,end);
+    }
+    finishDrag = () => finish();
+    window.addEventListener('pointermove',next => {
+      if (next.pointerId !== event.pointerId) return;
+      const point = map.mouseEventToContainerPoint(next);
+      if (!moved && origin.distanceTo(point) < (event.pointerType === 'touch' ? 10 : 5)) return;
+      if (!moved) {
+        try { canvas.setPointerCapture(event.pointerId); } catch {}
+        moved = true;
+      }
+      next.preventDefault();
+      handle.setLatLng(map.containerPointToLatLng(point));
+    },{signal,passive:false});
+    window.addEventListener('pointerup',up => {
+      if (up.pointerId !== event.pointerId) return;
+      const point = map.mouseEventToContainerPoint(up);
+      if (moved) suppressedClick = {point,until:performance.now()+450};
+      finish(moved && L.bounds([0,0],map.getSize()).contains(point) ? map.containerPointToLatLng(point) : null);
+    },{signal});
+    window.addEventListener('pointercancel',() => finish(),{signal});
+    window.addEventListener('pointerdown',next => {
+      if (next.pointerId !== event.pointerId) finish();
+    },{signal,capture:true});
+    window.addEventListener('blur',() => finish(),{signal});
+  }
+
   function bind(path,item) {
     const endpoint = stop => Number.isFinite(stop?.lat) && Number.isFinite(stop?.lon) && L.latLng(stop.lat,stop.lon);
     const start = endpoint(item.legs[0]?.from), end = endpoint(item.legs.at(-1)?.to);
     if (!start || !end || start.distanceTo(end) < endpointOffset) return;
     path.classList.add('overview-reroute-source');
-    path.addEventListener('pointerdown',event => {
-      if (!enabled || finishDrag || event.button !== 0 || !event.isPrimary) return;
-      suppressedClick = null;
-      const listeners = new AbortController();
-      const {signal} = listeners;
-      const wasDraggable = map.dragging.enabled();
-      const origin = map.mouseEventToContainerPoint(event);
-      let moved = false;
-      map.dragging.disable();
-      event.stopPropagation();
-
-      function finish(drop) {
-        listeners.abort();
-        finishDrag = null;
-        if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-        if (wasDraggable) map.dragging.enable();
-        hint.remove();
-        if (moved) onDragEnd();
-        if (drop) propose(start,drop,end);
-      }
-      finishDrag = () => finish();
-      window.addEventListener('pointermove',next => {
-        if (next.pointerId !== event.pointerId) return;
-        const point = map.mouseEventToContainerPoint(next);
-        if (!moved && origin.distanceTo(point) < (event.pointerType === 'touch' ? 10 : 5)) return;
-        if (!moved) {
-          try { canvas.setPointerCapture(event.pointerId); } catch {}
-          moved = true;
-        }
-        next.preventDefault();
-        hint.setLatLng(map.containerPointToLatLng(point)).addTo(map);
-      },{signal,passive:false});
-      window.addEventListener('pointerup',up => {
-        if (up.pointerId !== event.pointerId) return;
-        const point = map.mouseEventToContainerPoint(up);
-        if (moved) suppressedClick = {point,until:performance.now()+450};
-        finish(moved && L.bounds([0,0],map.getSize()).contains(point) ? map.containerPointToLatLng(point) : null);
-      },{signal});
-      window.addEventListener('pointercancel',() => finish(),{signal});
-      window.addEventListener('pointerdown',next => {
-        if (next.pointerId !== event.pointerId) finish();
-      },{signal,capture:true});
-      window.addEventListener('blur',() => finish(),{signal});
-    });
+    path.addEventListener('pointerdown',event => startDrag(event,start,end));
     return true;
   }
 
