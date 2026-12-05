@@ -599,13 +599,13 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     return label+' · '+key;
   }
 
-  function openSaved(snapshot) {
+  function openSaved(snapshot,{scroll = true} = {}) {
     for (const row of rowNodes) row.alternativeRequest?.abort();
     const criteria = restoreSnapshot(snapshot);
     if (!criteria) return;
     onOpenSearch(criteria);
     save(storageKey,state);
-    heading.scrollIntoView({block:'start'});
+    if (scroll) heading.scrollIntoView({block:'start'});
   }
 
   document.getElementById('export-research').addEventListener('click',async () => {
@@ -823,6 +823,34 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     return '&retourPrix=' + encodeURIComponent(target.href);
   }
 
+  async function showReportedFare(key) {
+    const matches = item => key.startsWith(item.key + '|');
+    if (!state?.entries.some(matches)) {
+      const current = state;
+      await historyWork;
+      if (state !== current) return;
+      const record = [...historyEntries.values(),...recentEntries.values()].sort(byRecent)
+        .find(({snapshot}) => snapshot.entries.some(matches));
+      if (record) openSaved(record.snapshot,{scroll:false});
+    }
+    const index = state?.entries.findIndex(matches) ?? -1;
+    if (index < 0) return;
+    const row = rowNodes[index];
+    const item = state.entries[index];
+    if (row.card.hidden && !state.dismissals?.[item.key]?.dismissed) {
+      restoredForNavigation = item.key;
+      applyFilter();
+    }
+    const control = [...row.itinerary.querySelectorAll('.fare-control'),row.whole.querySelector('.fare-control')]
+      .find(control => control?.dataset.fareKey === key);
+    const field = control?.querySelector('.fare-field');
+    if (!field?.getClientRects().length) return;
+    state.selected = index;
+    showSelection(index);
+    save(storageKey,state);
+    return field;
+  }
+
   function receiveTrainlinePrice() {
     const fragment = new URLSearchParams(location.hash.slice(1));
     const token = fragment.get('prix-trainline');
@@ -853,7 +881,15 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     try { localStorage.setItem(trainlineRequestsKey,JSON.stringify(requests)); } catch {}
     refreshSyncedFares();
     updateResearchLists();
-    notify('Prix Trainline reporté · ' + priceFormat.format(next/100));
+    showReportedFare(request.key).then(field => {
+      const status = 'Prix Trainline reporté · ' + priceFormat.format(next/100);
+      if (state?.entries.length) announce(status);
+      else notify(status);
+      if (!field?.isConnected) return;
+      field.classList.add('fare-reported');
+      updateHeaderHeight();
+      field.scrollIntoView({block:'start',behavior:'instant'});
+    });
   }
 
   function priceControl(item, journey, key, parent, number) {
@@ -863,6 +899,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     const relation = endpoints.join(' → ');
     const control = node('div','',parent);
     control.className = 'fare-control';
+    control.dataset.fareKey = key;
     const link = trainlineLink(journey,control,endpoints,caption,full);
     const ticketUrl = link.href;
     const schedule = link.querySelector('.seller-times');

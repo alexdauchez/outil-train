@@ -551,6 +551,16 @@ button:disabled { opacity: .6; cursor: wait; }
 .alternative-times { text-align: center; }
 .seller:hover { text-decoration-line: underline; }
 .fare-field { position: relative; width: 100%; max-width: 8rem; min-width: 0; }
+.fare-field.fare-reported {
+  scroll-margin-top: calc(var(--comparison-header-height, 6rem) + env(safe-area-inset-top, 0px) + .75rem);
+  outline: 2px solid var(--fare-accent);
+  outline-offset: .22rem;
+  border-radius: .35rem;
+  animation: fade-reported-fare .45s ease-out 5s forwards;
+}
+@keyframes fade-reported-fare {
+  to { outline-color: transparent; }
+}
 .fare-field-full { --ticket-accent: #fff; --fare-ink: #000; }
 .fare-field-full :is(.fare-display, .fare[data-priced]) { font-size: 1.3125rem; }
 .fare { --outline-color: #fff; display: block; width: 100%; padding-inline: .25rem; text-align: center; }
