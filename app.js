@@ -1,7 +1,7 @@
 import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js?v=3';
 import {highSpeedLabel,conventionalLabel,categoryMark} from './rail-category.js?v=2';
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=131';
+import {createComparison, upperFirst} from './comparison.js?v=144';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';
@@ -27,7 +27,7 @@ const placeFields = [el('from'),el('to'),viaField];
 
 const tabControls = 'a, button, input, select, summary, textarea, [tabindex]';
 const tabFields = ':is(#search, .alternative-form) input:not([type=checkbox], [type=radio]), ' +
-  '#comparison-title a, #show-route-overview, #date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input, .manual-number, .arrival-shortcut select, .journey-dismiss, #undo-dismiss-journey, #comparison-dismissed-count, .restore-dismissed-journey, .open-dismissed-journey, #comparison-more, #comparison-results button, .rail-reroute button';
+  '#comparison-title a, #show-route-overview, #date-trigger, #calendar-days button, #stations select, input.fare, input.night-price-input, .manual-number, .arrival-shortcut select, .journey-dismiss, #undo-dismiss-journey, #comparison-dismissed-count, .restore-dismissed-journey, .open-dismissed-journey, #comparison-more, #comparison-results button, .rail-reroute button, .journey-rating > summary, .create-connection, .connection-panel :is(input, button)';
 function restrictTabStops() {
   for (const control of document.querySelectorAll(tabControls)) {
     if (control.getAttribute('tabindex') !== '-1' && !control.matches(tabFields)) control.tabIndex = -1;
@@ -182,7 +182,8 @@ const comparison = createComparison({node, decode, loadLegGeometry, createJourne
     viaField.dispatchEvent(new Event('input',{bubbles:true}));
     form.requestSubmit();
   }, stationName, stationText, journeySequence, rideColor, sameStation, normalizedName, distanceKm,
-  changesIn:(legs) => changesIn(legs), findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, transferStationChoices, moveTransfer, findConnectionsFromCut, bindPlaceSuggestions, showRateLimit, searchTimeout, ticketTimes,
+  ratingFareType,
+  changesIn:(legs) => changesIn(legs), findAlternatives, findSameDay, makeManualOption, findManualContinuation, alternativePlaces, findConnectionsFromCut, showRateLimit, searchTimeout, ticketTimes,
   describeJourney, journeyTime, matchesNightPreference, overnightCity,
   matchesMode:(legs,mode) => mode === 'all' || railOnly({legs},searchModes[mode].modes,isHighSpeed),
   currentDay:(zone) => localDateTime(new Date(),zone).day,
@@ -458,19 +459,29 @@ function distinctNames(names) {
   return [...unique.values()];
 }
 
+function specificStationName(name) {
+  const label = normalizedName(name || '');
+  return Boolean(label) && !/^(?:gare(?: (?:sncf|ter|ferroviaire))?|station ferroviaire)$/.test(label);
+}
+
 function stationDisplay(place, catalogue = []) {
-  const verified = [...cityStationLabels.values()].find(station => sameStation(place,station))?.displayNames;
-  if (verified) return verified.join(' / ');
+  const verified = [...cityStationLabels.values()].find(station => sameStation(place,station))
+    ?.displayNames.filter(specificStationName);
+  if (verified?.length) return verified.join(' / ');
   const nearby = catalogue.filter(stop => sameStation(place,stop));
   const sourceName = place.name || '';
   const original = [sourceName,...sourceName.split(/\s+(?:-|\/)\s+/u)].map(normalizedName);
   const matchesName = stop => stop.displayNames.some(name => original.includes(normalizedName(name)));
   const match = nearby.find(stop => [place.stopId,place.parentId,place.id].includes(stop.stopId) ||
     matchesName(stop));
-  if (match?.displayNames.length > 1) return match.displayNames.join(' / ');
-  const translated = nearby.find(stop => stop.displayNames.length > 1 && matchesName(stop));
-  if (translated) return translated.displayNames.join(' / ');
-  return stationName(place,match?.name || nearby[0]?.name);
+  const matchedNames = match?.displayNames.filter(specificStationName) || [];
+  if (matchedNames.length > 1) return matchedNames.join(' / ');
+  const translated = nearby.filter(stop => stop.displayNames.length > 1 && matchesName(stop))
+    .map(stop => stop.displayNames.filter(specificStationName)).find(names => names.length > 1);
+  if (translated) return translated.join(' / ');
+  const name = matchedNames[0] || match?.name || nearby[0]?.name;
+  if (specificStationName(sourceName) && !specificStationName(name)) return stationName(place);
+  return stationName(place,name);
 }
 
 function stationText(element, place, format = name => name) {
@@ -960,6 +971,19 @@ function isOuigoClassic(leg) {
   if (labels.some(label => /^ouigo (?:tc|train classique)(?: |$)/.test(label))) return true;
   const operator = normalizedName(leg.agencyName || '');
   return /\b(?:sncb|nmbs)\b/.test(operator) && labels.some(label => /^otc(?: \d+)?$/.test(label));
+}
+
+function ratingFareType(leg) {
+  if (leg.manual) return '';
+  if (isOuigoClassic(leg)) return 'ouigo-classic';
+  const labels = [leg.displayName,leg.routeShortName].map(name => normalizedName(name || ''));
+  if (labels.some(label => /^(?:ouigo (?:grande vitesse|tgv|gv)|ogv1?)(?: |$)/.test(label)) ||
+      isHighSpeed(leg) && labels.some(label => /^ouigo(?: \d+)?$/.test(label))) {
+    return 'ouigo-high-speed';
+  }
+  if (isHighSpeed(leg) || requiresReservation(leg) || sleeperService(leg) ||
+      /^(?:intercit[ée]s|intercity|eurocity)\b/i.test(trainName(leg))) return 'variable';
+  return '';
 }
 
 function frecciarossaCode(leg) {
@@ -1637,23 +1661,6 @@ async function findManualContinuation(item,criteria,signal) {
   return candidates.length ? describeJourney(candidates[0],criteria.day) : null;
 }
 
-function transferStationChoices(legs,index,minimum) {
-  const before = legs[index], after = legs[index + 1];
-  const arrivals = [...stopsOnLeg(before),before.tripTo].filter(stop => stop?.stopId && !stop.cancelled &&
-    stop.dropoffType !== 'NOT_ALLOWED' && Date.parse(stop.arrival) > Date.parse(before.startTime));
-  const departures = [after.tripFrom,...stopsOnLeg(after)].filter(stop => stop?.stopId && !stop.cancelled &&
-    stop.pickupType !== 'NOT_ALLOWED' && Date.parse(stop.departure) < Date.parse(after.endTime));
-  const choices = [];
-  for (const station of arrivals) {
-    if ([before.to,after.from,...choices.map(choice => choice.station)].some(stop => sameStation(stop,station))) continue;
-    const departure = departures.find(stop => sameStation(stop,station) &&
-      Date.parse(stop.departure) - Date.parse(station.arrival) >= minimum * 60000);
-    if (!departure) continue;
-    choices.push({station,arrival:station.arrival,departure:departure.departure});
-  }
-  return choices;
-}
-
 function sameScheduledTrain(first,second) {
   if (first.tripId === second.tripId) return true;
   // Un nouveau flux horaire peut attribuer un identifiant différent au même train.
@@ -1663,51 +1670,6 @@ function sameScheduledTrain(first,second) {
     origin.scheduledDeparture === second.tripFrom?.scheduledDeparture &&
     destination.scheduledArrival === second.tripTo?.scheduledArrival &&
     sameStation(origin,second.tripFrom) && sameStation(destination,second.tripTo));
-}
-
-async function moveTransfer(legs,index,query,criteria,signal) {
-  const before = legs[index], after = legs[index + 1];
-  const minimum = criteria.minTransfer ?? defaultMinimumTransfer;
-  const name = normalizedName(query);
-  const known = transferStationChoices(legs,index,minimum).find(({station}) => normalizedName(stationName(station)) === name);
-  if (!known && [before.to,after.from].some(stop => normalizedName(stationName(stop)) === name)) {
-    throw new Error('Choisir une autre gare de correspondance.');
-  }
-  const stations = known ? [known.station] : await viaStations(query,signal);
-  const station = stations.find(stop => normalizedName(stationName(stop)) === name) ||
-    (stations.length === 1 ? stations[0] : null);
-  if (!station) throw new Error('Préciser le nom de la gare de correspondance.');
-  if (sameStation(station,before.to) || sameStation(station,after.from)) {
-    throw new Error('Choisir une autre gare de correspondance.');
-  }
-  const {from} = before, {to} = after;
-  const params = queryAtVia({time:before.startTime,radius:350,language:'fr',detailedLegs:false,
-    minTransferTime:minimum,maxTransfers:1,searchWindow:60,numItineraries:1},station,Math.max(1,minimum));
-  const response = await searchRoutes(from,to,params,[searchModes.all],minimum,'',signal,() => {},{
-    exactPairs:true,viaStation:station,departureBefore:Date.parse(before.startTime) + 60000
-  });
-  if (!response || signal.aborted) return null;
-  if (response.errors.length) throw response.errors[0].error;
-  const pair = response.results[0].find(([first,second,...rest]) => second && !rest.length &&
-    sameScheduledTrain(first,before) && sameScheduledTrain(second,after) && !second.interlineWithPreviousLeg &&
-    sameStation(first.to,station) && sameStation(second.from,station) && sameStation(first.to,second.from) &&
-    first.to.dropoffType !== 'NOT_ALLOWED' && second.from.pickupType !== 'NOT_ALLOWED' &&
-    first.startTime === before.startTime && second.endTime === after.endTime);
-  if (!pair) return null;
-  const {transferSeconds,stationTransferSeconds,stationReadyTime,overnightVia,interlineWithPreviousLeg} = before;
-  const joined = [...legs.slice(0,index),
-    {...pair[0],transferSeconds,stationTransferSeconds,stationReadyTime,overnightVia,interlineWithPreviousLeg},
-    pair[1],...legs.slice(index + 2)];
-  const places = criteria.stationOptions;
-  const via = places?.candidates?.[2]?.[places.selected?.[2] ?? 0];
-  if (via) {
-    const atVia = stop => sameStation(stop,via) || cityContainsStation(via,stop);
-    if (servesVia(legs,atVia) && !servesVia(joined,atVia)) return null;
-    if (criteria.viaStay > 0 && atVia(before.to) && atVia(after.from) &&
-        (!atVia(pair[0].to) || !atVia(pair[1].from) || span(pair[0].endTime,pair[1].startTime) < criteria.viaStay)) return null;
-  }
-  if (!meetsTransferMinimum(joined,minimum) || !matchesNightPreference(joined,criteria)) return null;
-  return describeJourney(joined,criteria.day);
 }
 
 async function findConnectionsFromCut(prefix,to,criteria,signal,departureTime) {

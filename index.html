@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=136">
+<link rel="stylesheet" href="style.css?v=146">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=133.19"></script>
+<script type="module" src="app.js?v=133.33"></script>
 </head>
 <body>
 <header>
@@ -49,12 +49,12 @@
 <form id="search" autocomplete="off" tabindex="-1">
   <div class="route-endpoints">
     <div class="station-field">
-      <input id="from" class="station-query" aria-label="Gare de départ" placeholder="Gare de départ" required>
+      <input id="from" type="search" name="station-search-from" class="station-query" aria-label="Gare de départ" placeholder="Gare de départ" required>
       <button class="clear-station" hidden type="button" tabindex="-1" aria-label="Effacer le départ">×</button>
     </div>
     <button id="swap-stations" type="button" aria-label="Inverser le départ et l’arrivée" title="Inverser le départ et l’arrivée"></button>
     <div class="station-field">
-      <input id="to" class="station-query" aria-label="Gare d’arrivée" placeholder="Gare d’arrivée" required>
+      <input id="to" type="search" name="station-search-to" class="station-query" aria-label="Gare d’arrivée" placeholder="Gare d’arrivée" required>
       <button class="clear-station" hidden type="button" tabindex="-1" aria-label="Effacer l’arrivée">×</button>
     </div>
   </div>
@@ -76,7 +76,7 @@
   </div>
   <input id="time" type="time" aria-label="Heure de départ" value="09:00" required>
   <div class="station-field">
-    <input id="via" class="station-query" aria-label="Via une gare" placeholder="Via gare">
+    <input id="via" type="search" name="station-search-via" class="station-query" aria-label="Via une gare" placeholder="Via gare">
     <button class="clear-station" hidden type="button" tabindex="-1" aria-label="Effacer l’étape">×</button>
   </div>
   <datalist id="from-suggestions"></datalist>

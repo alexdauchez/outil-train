@@ -43,6 +43,7 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
   const jumpButton = document.getElementById('show-route-overview');
   const thumbnail = jumpButton.querySelector('canvas'), jumpLabel = jumpButton.querySelector('span');
   const heading = jumpButton.parentElement;
+  const instantPreview = matchMedia('(pointer: coarse), (prefers-reduced-motion: reduce)');
   let previewFrame = 0, mapInView, previewObserver, headerInset, previewAnimation;
 
   function updateJumpButton() {
@@ -96,8 +97,7 @@ export function createOverview({decode,loadLegGeometry,createJourneyMap,stationN
     const passedAbove = mapInView && !entry.isIntersecting && entry.boundingClientRect.bottom <= entry.rootBounds?.top;
     mapInView = entry.isIntersecting;
     updateJumpButton();
-    if (!passedAbove || !root.open || jumpButton.hidden || thumbnail.hidden ||
-        matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!passedAbove || !root.open || jumpButton.hidden || thumbnail.hidden || instantPreview.matches) return;
     const from = entry.boundingClientRect, to = thumbnail.getBoundingClientRect();
     if (!to.width || to.top < 0) return;
     const fromTop = Math.max(from.top,-from.height);

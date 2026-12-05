@@ -48,6 +48,8 @@ label { display: grid; gap: .28rem; font-weight: 650; font-size: .94rem; }
 #search-more { font-size: .87rem; }
 input, select, button { font: inherit; border-radius: .35rem; min-height: 2.75rem; }
 input, select { border: 0; background: var(--control); color: inherit; padding: .32rem .5rem; max-width: 100%; min-width: 0; }
+input[type=search] { appearance: none; }
+input.station-query::-webkit-search-cancel-button { display: none; }
 input::placeholder { color: #b3b3b3; opacity: 1; }
 :focus-visible { outline: none; }
 :is(button, a, summary):focus-visible {
@@ -247,6 +249,7 @@ button:disabled { opacity: .6; cursor: wait; }
 }
 #journey-shortcuts::-webkit-scrollbar { display: none; }
 .journey-shortcut-track {
+  --journey-shortcut-width: 4.75rem;
   display: flex;
   gap: .4rem;
   width: max-content;
@@ -263,13 +266,13 @@ button:disabled { opacity: .6; cursor: wait; }
   align-items: center;
   justify-items: start;
   align-content: start;
-  grid-template-columns: 1em max-content;
+  grid-template-columns: 1em minmax(0,1fr);
   grid-template-rows: 1.2em 1.2em 1.25rem;
   gap: .14rem .28rem;
   flex: none;
-  min-width: 4.6rem;
+  width: var(--journey-shortcut-width);
   min-height: 4rem;
-  background-color: var(--change-bg);
+  background-color: var(--rating-bg, var(--summary-bg));
   border-radius: .65rem;
   padding: .28rem .44rem;
   font-size: .82rem;
@@ -284,6 +287,8 @@ button:disabled { opacity: .6; cursor: wait; }
 #comparison .comparison-summary[aria-current=true] td { background-image: linear-gradient(#fff2,#fff2); }
 .shortcut-departure { grid-area: 1 / 2; }
 .shortcut-arrival { grid-area: 2 / 2; }
+.shortcut-dated { font-size: .72rem; }
+.shortcut-dated small { margin-inline-start: .10rem; font-size: .52rem; vertical-align: super; }
 .journey-shortcut > .rail-speed {
   grid-area: 1 / 1; justify-self: center; width: .82em; height: .78em; height: 1.07cap;
 }
@@ -305,7 +310,47 @@ button:disabled { opacity: .6; cursor: wait; }
   -webkit-mask: url('icones/fleche_pastille.svg') center / contain no-repeat;
   mask: url('icones/fleche_pastille.svg') center / contain no-repeat;
 }
-.journey-shortcut > .shortcut-fare { grid-area: 3 / 2; font-size: .9rem; }
+.journey-shortcut > .shortcut-fare {
+  grid-area: 3 / 1 / 4 / -1;
+  display: grid;
+  align-content: center;
+  width: 3.5rem;
+  height: 1.245rem;
+  margin-inline-start: .065rem;
+  position: relative;
+  isolation: isolate;
+  padding-block: .105rem;
+  background: var(--control);
+  color: #191713;
+  font-size: .9rem;
+  text-align: center;
+}
+.shortcut-fare-track {
+  position: absolute;
+  z-index: -1;
+  inset: 1px;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #f8c779;
+}
+.shortcut-fare-track::before {
+  content: '';
+  display: block;
+  width: var(--fare-progress, 0%);
+  height: 100%;
+  border-radius: inherit;
+  background: #fff;
+}
+.shortcut-fare-amount { display: block; overflow: hidden; text-overflow: ellipsis; }
+.shortcut-fare-amount[data-wide] { font-size: .72rem; }
+[data-rating-level=good] { --rating-bg: #164b34; }
+[data-rating-level=fair] { --rating-bg: #755916; }
+[data-rating-level=warm] { --rating-bg: #82431f; }
+[data-rating-level=low] { --rating-bg: #892d31; }
+[data-rating-level=very-low] { --rating-bg: #533269; }
+.journey-rating { margin-top: .18rem; font-size: .78rem; }
+.journey-rating summary { cursor: pointer; width: fit-content; }
+.journey-rating small { font-size: inherit; }
 .fare-pill {
   padding: .03rem .28rem;
   white-space: nowrap;
@@ -326,7 +371,7 @@ button:disabled { opacity: .6; cursor: wait; }
 #comparison .comparison-card td { background: var(--card); }
 #comparison .comparison-card td:first-child { padding-left: var(--card-inset); }
 #comparison .comparison-card td:last-child { padding-right: var(--card-inset); }
-#comparison .comparison-summary td { background-color: var(--change-bg, var(--summary-bg)); vertical-align: middle; }
+#comparison .comparison-summary td { background-color: var(--rating-bg, var(--summary-bg)); vertical-align: middle; }
 #comparison .comparison-card .comparison-summary .metrics-column {
   position: relative;
   padding-inline-end: 2.65rem;
@@ -369,10 +414,11 @@ button:disabled { opacity: .6; cursor: wait; }
 .ride-line + .ride-line { margin-top: .35rem; }
 .ride-reference { display: block; color: var(--ticket-accent, var(--text)); }
 .ride-category { color: var(--ticket-accent, #bcbcbc); margin-inline-start: .45rem; font-weight: 400; }
-.ride-stop { display: grid; grid-template-columns: 5ch .65rem minmax(0,1fr); }
+.ride-stop { display: grid; grid-template-columns: 5.5ch .65rem minmax(0,1fr); }
 .ride-stop-no-time { grid-template-columns: minmax(0,1fr); }
 .ride-intermediate { align-items: baseline; }
 .ride-clock { font-variant-numeric: tabular-nums; }
+.ride-clock > strong { white-space: nowrap; }
 .ride-clock small { display: block; font-size: .72em; line-height: 1.15; }
 .transfer-step {
   display: flex;
@@ -386,20 +432,12 @@ button:disabled { opacity: .6; cursor: wait; }
 .transfer-step > strong { flex-basis: 100%; min-width: 0; }
 .transfer-step .night-icon { --night-icon-size: 13px; }
 .booking-night { text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: .18em; }
-.transfer-move { color: #c7c7c7; }
-.transfer-step > .transfer-move { flex-basis: 100%; }
-@media (min-width: 701px) {
-  .transfer-step > .transfer-move:not([open]) { flex-basis: auto; }
-}
-.transfer-move > summary { cursor: pointer; font-weight: 750; padding: .2rem .25rem; }
-.transfer-move-form { background: transparent; padding: .25rem 0 0; gap: .35rem; }
-.transfer-move-form input { width: 14rem; max-width: 100%; }
-.transfer-move-status { flex-basis: 100%; color: var(--text); margin: 0; }
-.transfer-move-status:empty { display: none; }
-@supports (color: color-mix(in srgb, black 45%, white)) {
-  .transfer-move { color: color-mix(in srgb, var(--ride-color) 45%, white); }
-}
 .transfer-duration { white-space: nowrap; }
+.connection-return {
+  margin-inline-start: .4em; padding: 0 .24rem; min-height: 1.65rem; background: transparent;
+  color: var(--fare-accent); font-size: .9em; white-space: nowrap;
+  text-decoration: underline dotted; text-underline-offset: .18em;
+}
 .same-day-status { flex-basis: 100%; color: #d3d3d3; }
 .same-day-status:empty { display: none; }
 .transfer-divider { flex: 1 0 1.25rem; border-top: 1px dashed #ffffff55; }
@@ -408,18 +446,54 @@ button:disabled { opacity: .6; cursor: wait; }
 }
 .transfer-step.ticket-cut { border-bottom: 1px solid #ffffff80; }
 .create-connection { min-height: 1.8rem; padding: .08rem .4rem; font-weight: 750; }
-.connection-results {
-  display: grid; grid-template-columns: minmax(0,1fr) clamp(6.75rem,36%,9rem);
-  align-items: end; gap: .55rem; flex-basis: 100%; min-width: 0;
+.ride-intermediate .create-connection {
+  margin-inline-start: .25rem;
+  padding-inline: .2rem;
+  background: transparent;
+  color: var(--ticket-accent, #c7c7c7);
+  white-space: nowrap;
 }
-.connection-results[hidden] { display: none; }
-.connection-options { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; margin: 0; list-style: none; }
-.connection-options li { max-width: 100%; }
-.connection-options button { min-height: 1.85rem; padding: .2rem .45rem; text-align: left; }
-.connection-departure { display: grid; gap: .28rem; padding: 0; background: transparent; }
+.ride-intermediate:has(.create-connection[aria-expanded=true]) :is(.ride-clock, .ride-station) {
+  color: var(--fare-accent);
+  font-weight: 750;
+}
+.ride-intermediate .create-connection[aria-expanded=true] {
+  color: #c7c7c7;
+  font-weight: 500;
+  font-style: italic;
+}
+.connection-panel { flex-basis: 100%; min-width: 0; }
+.ride-stops .connection-panel {
+  margin: .25rem 0 .55rem;
+  padding-block: .35rem;
+  border-top: 1px solid #ffffff40;
+}
+.connection-results { display: grid; gap: .55rem; margin-top: .25rem; }
+.connection-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .35rem; padding: 0; margin: 0; list-style: none; }
+.connection-options:empty { display: none; }
+.connection-options li { min-width: 0; max-width: 100%; }
+.connection-options button {
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 .4rem;
+  width: 100%; height: 100%; min-height: 2rem; padding: .28rem .5rem; text-align: left;
+}
+.connection-option-hours { font-variant-numeric: tabular-nums; }
+.connection-option-service { color: #c7c7c7; font-size: .86em; font-weight: 550; }
+.connection-departure { display: flex; gap: .35rem; padding: 0; background: transparent; }
 .connection-departure label { font-size: .82rem; }
-.connection-departure input { width: 100%; }
-.connection-departure button { padding: .2rem; }
+.connection-departure input { width: 7rem; }
+.connection-departure button { padding: .25rem .55rem; }
+
+@media (max-width: 700px) {
+  .ride-intermediate .create-connection {
+    max-width: calc(100% - .25rem); white-space: normal; text-align: start;
+  }
+  .connection-options button { font-size: .85rem; padding-inline: .35rem; }
+}
+
+@media (max-width: 520px) {
+  .ticket-group:has(.ride-stops .connection-panel) > .ticket-sequence { grid-column: 1 / -1; }
+  .ticket-group:has(.ride-stops .connection-panel) > .ticket-actions { transform: none; }
+}
 
 .change-count { display: inline-block; border-radius: .25rem; padding: 0 .28rem; font-weight: 750; }
 .cut-toggle { display: inline-flex; align-items: center; gap: .32em; min-height: 1.8rem; padding: .08rem .25rem;
@@ -578,9 +652,9 @@ a { color: inherit; }
   font: inherit; font-weight: bold; text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: .16em; }
 .ride-reference .manual-number { max-width: 100%; width: 10em; font: inherit; }
 
-.arrival-shortcut { background: var(--change-bg); border-radius: .65rem; display: grid; align-content: start; }
+.arrival-shortcut { width: var(--journey-shortcut-width); background: var(--rating-bg, var(--summary-bg)); border-radius: .65rem; display: grid; align-content: start; }
 .arrival-shortcut .journey-shortcut { min-height: 0; }
-.arrival-shortcut select { max-width: 12rem; margin: 0 .35rem .25rem; font: inherit; font-size: .76rem; }
+.arrival-shortcut select { min-width: 0; margin: 0 .35rem .25rem; font: inherit; font-size: .76rem; }
 
 #comparison-heading {
   position: sticky; top: env(safe-area-inset-top,0px); z-index: 2;
