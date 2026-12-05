@@ -1,7 +1,7 @@
 import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js?v=3';
 import {highSpeedLabel,conventionalLabel,categoryMark} from './rail-category.js?v=2';
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=144';
+import {createComparison, upperFirst} from './comparison.js?v=145';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';

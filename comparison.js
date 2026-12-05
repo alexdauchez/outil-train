@@ -240,7 +240,10 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
   detailRow.className = 'comparison-detail-row';
   const detailCell = node('td','',detailRow);
   detailCell.colSpan = 2;
-  const prices = readLocal(storageKey + '-prices') || {};
+  const pricesKey = storageKey + '-prices';
+  const trainlineRequestsKey = storageKey + '-trainline-requests';
+  const trainlineRequests = new Map();
+  const prices = readLocal(pricesKey) || {};
   const notes = readLocal(storageKey + '-notes') || {};
   const legacySplits = readLocal(storageKey + '-splits') || {};
   const savedCuts = readLocal(storageKey + '-cuts') || {};
@@ -524,6 +527,15 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       active.addEventListener('blur',() => setTimeout(refreshSyncedFares,0),{once:true});
     } else render();
   }
+  window.addEventListener('storage',event => {
+    if (event.storageArea !== localStorage || event.key !== pricesKey) return;
+    const saved = readLocal(pricesKey) || {};
+    replaceMap(prices,saved);
+    shadows.prices = JSON.parse(JSON.stringify(saved));
+    updateResearchLists();
+    refreshSyncedFares();
+  });
+
   async function applySyncFields(rows,expected) {
     if (!rows.length) return;
     // Les écritures d'historique utilisent la même file que les saisies locales.
@@ -787,6 +799,63 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     return link;
   }
 
+  function trainlinePriceReturn(key,amount) {
+    const now = Date.now();
+    let request = trainlineRequests.get(key);
+    if (!request || request.amount !== amount || request.expires <= now) {
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2,'0')).join('');
+      request = {token,amount,expires:now + 24*60*60*1000};
+      const requests = readLocal(trainlineRequestsKey) || {};
+      for (const [id,entry] of Object.entries(requests)) {
+        if (entry.expires <= now) delete requests[id];
+      }
+      requests[token] = {key,amount,expires:request.expires};
+      try {
+        localStorage.setItem(trainlineRequestsKey,JSON.stringify(requests));
+      } catch {
+        return '';
+      }
+      trainlineRequests.set(key,request);
+    }
+    const target = new URL(location.pathname,location.origin);
+    target.hash = new URLSearchParams({'prix-trainline':request.token});
+    return '&retourPrix=' + encodeURIComponent(target.href);
+  }
+
+  function receiveTrainlinePrice() {
+    const fragment = new URLSearchParams(location.hash.slice(1));
+    const token = fragment.get('prix-trainline');
+    if (token === null) return;
+    history.replaceState(history.state,'',location.pathname + location.search);
+    const requests = readLocal(trainlineRequestsKey) || {};
+    const request = /^[0-9a-f]{32}$/.test(token) ? requests[token] : null;
+    const amount = fragment.get('montant');
+    const next = /^\d{1,9}$/.test(amount || '') ? Number(amount) : null;
+    const notify = state?.entries.length ? announce : value => document.getElementById('status').textContent = value;
+    if (!request || request.expires <= Date.now() ||
+        next === null || next <= request.amount) {
+      notify('Prix Trainline non reporté. Reprendre le lien du billet.');
+      return;
+    }
+    const stored = readLocal(pricesKey) || {};
+    if (cents(stored[request.key] || '') !== request.amount) {
+      notify('Prix Trainline non reporté. Le prix du billet a été modifié entre-temps.');
+      return;
+    }
+    prices[request.key] = (next/100).toFixed(2).replace('.',',');
+    save(pricesKey,prices);
+    if (cents((readLocal(pricesKey) || {})[request.key] || '') !== next) {
+      notify('Prix Trainline non enregistré.');
+      return;
+    }
+    delete requests[token];
+    try { localStorage.setItem(trainlineRequestsKey,JSON.stringify(requests)); } catch {}
+    refreshSyncedFares();
+    updateResearchLists();
+    notify('Prix Trainline reporté · ' + priceFormat.format(next/100));
+  }
+
   function priceControl(item, journey, key, parent, number) {
     const full = !number;
     const caption = 'Billet ' + (number || 'entier');
@@ -823,7 +892,8 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       const value = input.value.trim();
       const amount = cents(value);
       const valid = amount !== null;
-      link.href = valid ? ticketUrl + '&prix=' + (amount / 100).toFixed(2) : ticketUrl;
+      link.href = valid ? ticketUrl + '&prix=' + (amount / 100).toFixed(2) +
+        trainlinePriceReturn(key,amount) : ticketUrl;
       input.setAttribute('aria-invalid', Boolean(value && !valid));
       input.toggleAttribute('data-priced',valid);
       display.textContent = valid ? value + '\u202f€' : '';
@@ -2890,6 +2960,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     },
     restore() {
       const restored = restoreSnapshot(readLocal(storageKey));
+      receiveTrainlinePrice();
       if (restored) {
         remember();
       }
