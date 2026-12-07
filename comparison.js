@@ -235,7 +235,8 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
   const dismissedDetails = document.getElementById('comparison-dismissed-details');
   const dismissedList = document.getElementById('comparison-dismissed-list');
   const undoDismiss = document.getElementById('undo-dismiss-journey');
-  const sortButtons = [...fixedHeader.querySelectorAll('[data-sort]')];
+  const sortControl = document.getElementById('comparison-sort');
+  const sortKeys = new Set([...sortControl.options].map(option => option.value.split(':')[0]));
   const detailRow = document.createElement('tr');
   detailRow.className = 'comparison-detail-row';
   const detailCell = node('td','',detailRow);
@@ -1313,20 +1314,14 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       if (!newCards || newCards.has(card)) table.insertBefore(card,next);
       next = card;
     }
-    for (const button of sortButtons) {
-      const active = button.dataset.sort === key;
-      button.setAttribute('aria-pressed',active);
-      if (active) button.setAttribute('aria-description',descending ? 'Ordre décroissant' : 'Ordre croissant');
-      else button.removeAttribute('aria-description');
-      button.querySelector('span').textContent = active && descending ? '▼' : '▲';
-    }
+    sortControl.value = key + (descending ? ':desc' : ':asc');
   }
 
-  for (const button of sortButtons) button.addEventListener('click', () => {
+  sortControl.addEventListener('change', () => {
     if (!state) return;
-    const key = button.dataset.sort;
-    const currentSort = state.sort || defaultSort;
-    state.sort = {key, descending:currentSort.key === key && !currentSort.descending};
+    const [key,direction] = sortControl.value.split(':');
+    if (!sortKeys.has(key)) return;
+    state.sort = {key,descending:direction === 'desc'};
     sortRows();
     applyFilter();
     if (state.entries.length) save(storageKey,state);
@@ -1356,7 +1351,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     requestAnimationFrame(() => {
       const rate = async () => {
         try {
-          ratingModule ??= import('./journey-rating.js?v=5');
+          ratingModule ??= import('./journey-rating.js?v=7');
           const {rateJourney} = await ratingModule;
           if (panel.hidden) return;
           for (const [index,item] of state.entries.entries()) {
@@ -2577,7 +2572,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       return;
     }
     const index = visibleEntry(key);
-    const nextFocus = index < 0 ? sortButtons[0] : rowNodes[index].card.querySelector('.journey-dismiss');
+    const nextFocus = index < 0 ? sortControl : rowNodes[index].card.querySelector('.journey-dismiss');
     nextFocus.focus({preventScroll:true});
   }
 
@@ -2935,9 +2930,9 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     const direct = Boolean(saved.direct ?? saved.search.direct);
     state = withDismissals({...saved,entries,selected,filter,direct,notice},
       historyEntries.get(searchIdentity(saved.search))?.snapshot.dismissals);
-    if (state.sort && !sortButtons.some(button => button.dataset.sort === state.sort.key)) delete state.sort;
+    if (state.sort && !sortKeys.has(state.sort.key)) delete state.sort;
     render();
-    return {...state.search,mode:filter,direct,departureZone:entries[0]?.legs[0]?.from.tz};
+    return {...state.search,mode:state.search.mode ?? filter,direct,departureZone:entries[0]?.legs[0]?.from.tz};
   }
 
   sync = setupSync({collect:collectSyncFields,apply:applySyncFields,describe:describeSyncField});

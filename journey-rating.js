@@ -67,7 +67,8 @@ function legContext(leg,localDateTime) {
 const duration = leg => Date.parse(leg.endTime) - Date.parse(leg.startTime);
 const lowCostProducts = {
   'ouigo-classic': {label:'OUIGO Train Classique',bonus:2},
-  'ouigo-high-speed': {label:'OUIGO Grande Vitesse',bonus:1.5,bonuses:{peak:.5,bridge:1.75,quiet:2.5}}
+  'ouigo-high-speed': {label:'OUIGO Grande Vitesse',bonus:1.5,bonuses:{peak:.5,bridge:1.75,quiet:2.5}},
+  avlo: {label:'Avlo',bonus:1.5}
 };
 
 function longest(legs) {
@@ -112,6 +113,12 @@ const ratingLevels = [
   [5.8,'low'],
   [0,'very-low']
 ];
+
+function pointsWithinRating(points,level) {
+  const index = ratingLevels.findIndex(([,name]) => name === level);
+  const maximum = index ? ratingLevels[index - 1][0] - .1 : 10;
+  return Math.min(maximum,Math.max(ratingLevels[index][0],points));
+}
 
 function pointsForPrice(price,target) {
   const ratio = price / (target*100);
@@ -162,7 +169,25 @@ export function rateJourney(item,{price,partialPrice = null,partialCoverage = 0,
   const connections = changes <= 1 ? .5 : changes <= 3 ? .25 : 0;
   const departure = localDateTime(new Date(item.legs[0].startTime),from.tz).time;
   const earlyPenalty = departure >= '06:00' && departure < '08:00' ? .5 : 0;
-  const score = Math.round(Math.max(0,budget+crowd+connections-earlyPenalty)*10)/10;
+  let points = budget+crowd+connections-earlyPenalty;
+  if (price === null && partialPrice === null) {
+    const products = [...fareTypes.values()];
+    if (changes >= 3) {
+      const atPeak = changes === 3 && mainContext.kind === 'peak';
+      const level = changes >= 5 ? 'very-low' : changes === 4 || atPeak ? 'low' : 'warm';
+      points = pointsWithinRating(points,level);
+      priceReason += atPeak ? ' · 3 correspondances en créneau de pointe' : ' · Couleur liée au nombre de correspondances';
+    } else if (products.includes('high-speed')) {
+      points = pointsWithinRating(points,'warm');
+      priceReason += ' · Grande vitesse hors offre petit prix';
+    } else if (products.some(product => Object.hasOwn(lowCostProducts,product))) {
+      points = pointsWithinRating(points,changes === 2 ? 'fair' : 'good');
+    } else if (largeTrain === 'intercites' && changes <= 1) {
+      points = pointsWithinRating(points,'good');
+      priceReason += ' · Intercités de jour avec au plus 1 correspondance';
+    }
+  }
+  const score = Math.round(Math.max(0,points)*10)/10;
   const number = scoreFormat.format(score)+'/10';
   const [,level] = ratingLevels.find(([minimum]) => score >= minimum);
   const measured = price !== null && target !== null;

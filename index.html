@@ -11,9 +11,9 @@
 <link rel="icon" type="image/svg+xml" sizes="any" href="icones/outil-train.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon.png?v=2">
 <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css">
-<link rel="stylesheet" href="style.css?v=148">
+<link rel="stylesheet" href="style.css?v=149">
 <script defer src="vendor/leaflet-1.9.4/leaflet.js"></script>
-<script type="module" src="app.js?v=133.36"></script>
+<script type="module" src="app.js?v=133.40"></script>
 </head>
 <body>
 <header>
@@ -83,7 +83,8 @@
   <datalist id="to-suggestions"></datalist>
   <datalist id="via-suggestions"></datalist>
   <div class="search-filters">
-    <div class="filters" role="group" aria-label="Type de trains">
+    <div class="filters" role="group" aria-labelledby="search-rail-priority">
+      <span class="rail-control-label" id="search-rail-priority">Chercher en priorité</span>
       <label class="check" title="Trains régionaux uniquement"><input id="regional" name="rail-mode" type="radio" value="regional"><i class="rail-speed regional" aria-hidden="true"></i> Régional</label>
       <label class="check" title="Hors grande vitesse"><input id="avoid-high-speed" name="rail-mode" type="radio" value="classic" aria-label="Hors grande vitesse"><i class="rail-speed conventional" aria-hidden="true"></i> Hors grande vitesse</label>
       <label class="check"><input id="all-trains" name="rail-mode" type="radio" value="all" checked> Tous</label>
@@ -160,12 +161,26 @@
       </nav>
       <button type="button" class="journey-shortcut-scroll-right" aria-label="Défiler vers la droite" aria-controls="journey-shortcuts" hidden></button>
     </div>
-    <p id="comparison-results" role="status"></p>
-    <div class="comparison-sorts" role="group" aria-label="Trier les trajets" aria-controls="comparison-table">
-      <button type="button" class="comparison-sort" data-sort="departure">Départ <span aria-hidden="true">▲</span></button>
-      <button type="button" class="comparison-sort" data-sort="trainline">Prix <span aria-hidden="true">▲</span></button>
-      <button type="button" class="comparison-sort" data-sort="duration">Durée <span aria-hidden="true">▲</span></button>
-      <button type="button" class="comparison-sort" data-sort="changes" aria-label="Correspondances">Corresp. <span aria-hidden="true">▲</span></button>
+    <div class="comparison-toolbar">
+      <div class="filters" id="comparison-rail-modes" role="group" aria-label="Afficher les trajets" aria-controls="comparison-table journey-shortcuts route-overview">
+        <span class="rail-control-label comparison-display-label" aria-hidden="true">Afficher</span>
+        <label class="check"><input name="comparison-rail-mode" type="radio" value="regional"><i class="rail-speed regional" aria-hidden="true"></i> Régional</label>
+        <label class="check"><input name="comparison-rail-mode" type="radio" value="classic"><i class="rail-speed conventional" aria-hidden="true"></i> Hors grande vitesse</label>
+        <label class="check"><input name="comparison-rail-mode" type="radio" value="all" checked> Tous</label>
+      </div>
+      <p id="comparison-results" role="status"></p>
+      <label class="comparison-sort-control"><span>Tri</span>
+        <select id="comparison-sort" aria-label="Trier les trajets" aria-controls="comparison-table">
+          <option value="departure:asc">Départ ↑</option>
+          <option value="departure:desc">Départ ↓</option>
+          <option value="trainline:asc">Prix ↑</option>
+          <option value="trainline:desc">Prix ↓</option>
+          <option value="duration:asc">Durée ↑</option>
+          <option value="duration:desc">Durée ↓</option>
+          <option value="changes:asc">Corresp. ↑</option>
+          <option value="changes:desc">Corresp. ↓</option>
+        </select>
+      </label>
     </div>
   </div>
   <table id="comparison-table">
