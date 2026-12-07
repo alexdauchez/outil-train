@@ -1505,7 +1505,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
     button.disabled = true;
     message.textContent = 'Recherche pour le jour même…';
     try {
-      const journey = await findSameDay(item.legs,choice.index,criteria,state.filter,signal);
+      const journey = await findSameDay(item.legs,choice.index,criteria,signal);
       if (signal.aborted || state.search !== criteria || panel.hidden) return;
       if (!journey || journey.night) {
         message.textContent = 'Aucune suite trouvée le jour même.';
@@ -2489,7 +2489,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       : revealHidden ? visible.length + total - ordered.length : visible.length;
     onFilter({visible:shown,shownForFare:visibleMatches.filter(index => shownForFare.has(index)).length,
       matched:ordered.length,total,dismissed,excluded:total - candidates.length,revealed:revealHidden,
-      mode:state.filter,direct:state.direct,sleeperOnly:state.search.sleeperOnly,routeFiltered:Boolean(selectedRouteKeys)});
+      mode:state.filter,searchMode:state.search.mode,direct:state.direct,sleeperOnly:state.search.sleeperOnly,routeFiltered:Boolean(selectedRouteKeys)});
     if (refreshMap) updateOverview();
     if (expanded && remaining) return ordered.find(index => !firstResults.includes(index));
   }
@@ -2928,11 +2928,12 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       : saved.notice;
     const filter = ['regional','classic'].includes(saved.filter) ? saved.filter : 'all';
     const direct = Boolean(saved.direct ?? saved.search.direct);
-    state = withDismissals({...saved,entries,selected,filter,direct,notice},
+    const search = {...saved.search,mode:saved.search.mode ?? filter};
+    state = withDismissals({...saved,search,entries,selected,filter,direct,notice},
       historyEntries.get(searchIdentity(saved.search))?.snapshot.dismissals);
     if (state.sort && !sortKeys.has(state.sort.key)) delete state.sort;
     render();
-    return {...state.search,mode:state.search.mode ?? filter,direct,departureZone:entries[0]?.legs[0]?.from.tz};
+    return {...state.search,direct,departureZone:entries[0]?.legs[0]?.from.tz};
   }
 
   sync = setupSync({collect:collectSyncFields,apply:applySyncFields,describe:describeSyncField});
@@ -2958,7 +2959,7 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       removedSearches.delete(searchIdentity(search));
       expanded = false;
       revealHidden = false;
-      state = withDismissals({entries, search, filter:search.mode, direct, notice, selected:0,sort:defaultSort},
+      state = withDismissals({entries, search, filter:'all', direct, notice, selected:0,sort:defaultSort},
         historyEntries.get(searchIdentity(search))?.snapshot.dismissals);
       render();
       if (entries.length) {

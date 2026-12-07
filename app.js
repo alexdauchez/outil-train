@@ -1,7 +1,7 @@
 import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js?v=3';
 import {highSpeedLabel,conventionalLabel,categoryMark} from './rail-category.js?v=2';
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=150';
+import {createComparison, upperFirst} from './comparison.js?v=151';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';
@@ -189,11 +189,11 @@ const comparison = createComparison({node, decode, loadLegGeometry, createJourne
   matchesMode:(legs,mode) => mode === 'all' || railOnly({legs},searchModes[mode].modes,isHighSpeed),
   currentDay:(zone) => localDateTime(new Date(),zone).day,
   meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch:restoreSearchForm,
-  onFilter({visible,shownForFare,matched,total,dismissed,excluded,revealed,mode,direct,sleeperOnly,routeFiltered}) {
+  onFilter({visible,shownForFare,matched,total,dismissed,excluded,revealed,mode,searchMode,direct,sleeperOnly,routeFiltered}) {
     setResultRailMode(mode);
     if (!total && !dismissed) {
-      const preferences = [sleeperOnly && 'couchettes',direct && 'direct',mode === 'classic' && conventionalLabel.toLowerCase(),
-        mode === 'regional' && 'régional'].filter(Boolean);
+      const preferences = [sleeperOnly && 'couchettes',direct && 'direct',searchMode === 'classic' && conventionalLabel.toLowerCase(),
+        searchMode === 'regional' && 'régional'].filter(Boolean);
       comparisonResults.textContent = preferences.length
         ? 'Transitous n’a renvoyé aucun trajet ' + preferences.join(' et ') + ' pour cette recherche.'
         : 'Aucun trajet ferroviaire trouvé pour cette recherche.';
@@ -1734,7 +1734,7 @@ async function findConnectionsFromCut(prefix,to,criteria,signal,departureTime) {
   return search(afterOriginal);
 }
 
-async function findSameDay(legs,index,criteria,mode,signal) {
+async function findSameDay(legs,index,criteria,signal) {
   const prefix = legs.slice(0,index + 1);
   const before = prefix.at(-1);
   const from = before.to;
@@ -1743,6 +1743,7 @@ async function findSameDay(legs,index,criteria,mode,signal) {
   const time = new Date(Date.parse(before.endTime) + minimum * 60000).toISOString();
   const day = localDateTime(new Date(before.endTime),from.tz).day;
   if (localDateTime(new Date(time),from.tz).day !== day) return null;
+  const mode = criteria.mode;
   const modes = mode === 'all' ? [searchModes.classic,searchModes.all] : [searchModes[mode]];
   const response = await searchRoutes(from,to,{time,radius:350,language:'fr',detailedLegs:false,
     minTransferTime:minimum},modes,minimum,'',signal,() => {},{stationDeparture:true});
@@ -2399,7 +2400,7 @@ form.addEventListener('submit', async event => {
   extraStatus.hidden = true;
   const minTransfer = Number(minimumTransferField.value);
   const mode = selectedRailMode();
-  setResultRailMode(mode);
+  setResultRailMode('all');
   const searchLimit = sleeperField.checked || viaStay === 'nuit' ? journeySearchTimeout : retryingSearchTimeout;
   let onlySupplementPending = false;
   function expireSearch() {
