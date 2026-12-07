@@ -1,7 +1,7 @@
 import {journeyLabel,measuredPath,placeJourneyLabels} from './route-labels.js?v=3';
 import {highSpeedLabel,conventionalLabel,categoryMark} from './rail-category.js?v=2';
 import stationCatalogue from './vendor/trainline-stations.js?v=3';
-import {createComparison, upperFirst} from './comparison.js?v=149';
+import {createComparison, upperFirst} from './comparison.js?v=150';
 import {createDatePicker} from './date-picker.js?v=3';
 
 const api = 'https://api.transitous.org/api';
@@ -190,7 +190,7 @@ const comparison = createComparison({node, decode, loadLegGeometry, createJourne
   currentDay:(zone) => localDateTime(new Date(),zone).day,
   meetsTransferMinimum, defaultMinimumTransfer, onOpenSearch:restoreSearchForm,
   onFilter({visible,shownForFare,matched,total,dismissed,excluded,revealed,mode,direct,sleeperOnly,routeFiltered}) {
-    for (const input of resultRailModes) input.checked = input.value === mode;
+    setResultRailMode(mode);
     if (!total && !dismissed) {
       const preferences = [sleeperOnly && 'couchettes',direct && 'direct',mode === 'classic' && conventionalLabel.toLowerCase(),
         mode === 'regional' && 'régional'].filter(Boolean);
@@ -238,6 +238,9 @@ const comparison = createComparison({node, decode, loadLegGeometry, createJourne
 hiddenJourneysButton.addEventListener('click',() => comparison.toggleHidden());
 
 const selectedRailMode = () => railModes.find(input => input.checked).value;
+function setResultRailMode(mode) {
+  for (const input of resultRailModes) input.checked = input.value === mode;
+}
 const applyFilters = () => comparison.filter(resultRailModes.find(input => input.checked).value,directField.checked);
 for (const input of [...resultRailModes,directField]) input.addEventListener('change',applyFilters);
 
@@ -2097,7 +2100,7 @@ function showSearchResults(entries,criteria,notice) {
   displayedCriteria = criteria;
   updateSearchNotice();
   status.textContent = '';
-  comparison.show(entries,criteria,criteria.mode ?? selectedRailMode(),directField.checked,notice);
+  comparison.show(entries,criteria,directField.checked,notice);
   resetDirectAddition(criteria);
 }
 
@@ -2396,6 +2399,7 @@ form.addEventListener('submit', async event => {
   extraStatus.hidden = true;
   const minTransfer = Number(minimumTransferField.value);
   const mode = selectedRailMode();
+  setResultRailMode(mode);
   const searchLimit = sleeperField.checked || viaStay === 'nuit' ? journeySearchTimeout : retryingSearchTimeout;
   let onlySupplementPending = false;
   function expireSearch() {

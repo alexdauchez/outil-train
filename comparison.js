@@ -2952,13 +2952,13 @@ export function createComparison({node, decode, loadLegGeometry, createJourneyMa
       state = null;
       save(storageKey,null);
     },
-    show(entries, search, filter, direct, notice) {
+    show(entries, search, direct, notice) {
       restoredForNavigation = undefined;
       dismissedDetails.open = false;
       removedSearches.delete(searchIdentity(search));
       expanded = false;
       revealHidden = false;
-      state = withDismissals({entries, search, filter, direct, notice, selected:0,sort:defaultSort},
+      state = withDismissals({entries, search, filter:search.mode, direct, notice, selected:0,sort:defaultSort},
         historyEntries.get(searchIdentity(search))?.snapshot.dismissals);
       render();
       if (entries.length) {
