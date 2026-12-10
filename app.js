@@ -2664,6 +2664,41 @@ function restoreSearchForm(previousComparison) {
 const previousComparison = comparison.restore();
 if (previousComparison) restoreSearchForm(previousComparison);
 
+function openKeywordSearch(query) {
+  const weekdays = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
+  const words = query.trim().split(/\s+/u);
+  const last = normalizedName(words.at(-1));
+  const weekday = weekdays.indexOf(last);
+  const today = last === 'aujourd hui';
+  const tomorrow = last === 'demain';
+  if (weekday !== -1 || today || tomorrow) words.pop();
+
+  const route = words.join(' ');
+  const endpoints = /[>→]/u.test(route) ? route.split(/[>→]/u).map(part => part.trim()) : words;
+  if (endpoints.length !== 2 || !endpoints.every(name => /\p{L}/u.test(name))) {
+    status.textContent = 'Saisir « Paris Montpellier mardi ». Pour un nom composé, séparer les gares par « > ».';
+    return;
+  }
+
+  const date = new Date(localDateTime(new Date()).day + 'T12:00:00Z');
+  const offset = weekday !== -1 ? (weekday - date.getUTCDay() + 7) % 7 || 7 : Number(tomorrow);
+  date.setUTCDate(date.getUTCDate() + offset);
+
+  form.reset();
+  stationSelection = null;
+  departureZone = undefined;
+  manualTime = false;
+  [placeFields[0].value,placeFields[1].value] = endpoints;
+  datePicker.setValue(date.toISOString().slice(0,10));
+  syncClearButtons();
+  updateViaStay();
+  updateSearchClock();
+  form.requestSubmit();
+}
+
+const keywordQuery = new URLSearchParams(window.location.search).get('tr');
+if (keywordQuery !== null) openKeywordSearch(keywordQuery);
+
 function createJourneyMap(container) {
   const map = L.map(container,{scrollWheelZoom:false,doubleClickZoom:true});
   L.DomEvent.disableScrollPropagation(map.attributionControl.getContainer());
