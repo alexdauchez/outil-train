@@ -2666,7 +2666,20 @@ if (previousComparison) restoreSearchForm(previousComparison);
 
 function openKeywordSearch(query) {
   const weekdays = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
-  const words = query.trim().split(/\s+/u);
+  const text = query.trim();
+  const departure = text.match(/(?:^|\s)(?:(?:[àa] partir de|à)\s+)?(\d{1,2})\s*(?:h\s*(\d{1,2})?|:\s*(\d{1,2}))$/iu);
+  let time;
+  if (departure) {
+    const [,hour,minutesAfterH,minutesAfterColon] = departure;
+    const minute = minutesAfterH ?? minutesAfterColon ?? '0';
+    if (Number(hour) > 23 || Number(minute) > 59) {
+      status.textContent = 'Saisir une heure de départ entre 00:00 et 23:59.';
+      return;
+    }
+    time = hour.padStart(2,'0') + ':' + minute.padStart(2,'0');
+  }
+  const routeAndDay = departure ? text.slice(0,departure.index) : text;
+  const words = routeAndDay.trim().split(/\s+/u);
   const last = normalizedName(words.at(-1));
   const weekday = weekdays.indexOf(last);
   const today = last === 'aujourd hui';
@@ -2687,7 +2700,8 @@ function openKeywordSearch(query) {
   form.reset();
   stationSelection = null;
   departureZone = undefined;
-  manualTime = false;
+  manualTime = time !== undefined;
+  if (manualTime) timeField.value = time;
   [placeFields[0].value,placeFields[1].value] = endpoints;
   datePicker.setValue(date.toISOString().slice(0,10));
   syncClearButtons();
